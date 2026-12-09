@@ -9,8 +9,10 @@ void main() {
     test('readInfo liest Strings, Fähigkeiten und setzt Paketgröße', () async {
       final sim = SimulatedDap(reportedPacketSize: 512)..packetSize = 64;
       final info = await CmsisDap(sim).readInfo();
-      expect(info.firmwareVersion, '2.0.0');
-      expect(info.product, 'XIAO MG24 CMSIS-DAP');
+      expect(info.protocolVersion, '2.0.0');
+      expect(info.firmwareVersion, isNull);
+      expect(info.product, 'Generic CMSIS-DAP Adapter');
+      expect(info.packetCount, 2);
       expect(info.supportsSwd, isTrue);
       expect(info.supportsJtag, isFalse);
       expect(info.packetSize, 512);

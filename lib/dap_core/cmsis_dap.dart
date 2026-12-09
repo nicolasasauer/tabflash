@@ -172,7 +172,7 @@ class DapProbeInfo {
     'Produkt': product ?? '–',
     'Seriennummer': serial ?? '–',
     'CMSIS-DAP-Version': protocolVersion ?? '–',
-    'Firmware': firmwareVersion ?? '–',
+    'Firmware': ?firmwareVersion,
     'Ziel-Hersteller': ?targetDeviceVendor,
     'Ziel-Chip': ?targetDeviceName,
     'Board-Hersteller': ?boardVendor,

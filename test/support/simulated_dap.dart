@@ -7,12 +7,13 @@ enum SimLineState { jtag, swd, dormant }
 
 /// Ein CMSIS-DAP-Adapter samt SWD-Ziel als Software-Modell.
 ///
+/// Die Default-Werte (DAP_Info, DPIDR, AP-IDRs, CSW, CPUID) stammen aus dem
+/// echten XIAO MG24 (Mitschnitt `test/fixtures/xiao_mg24_m1_m2.log`).
+///
 /// Das Modell ist absichtlich klein: Es versteht die Kommandos, die
 /// `dap_core` benutzt, verfolgt den Zustand der SWJ-Leitung (JTAG, SWD,
 /// Dormant), bildet DP-Register, APs mit IDR/CSW/TAR/DRW und einen
-/// Speicher aus 32-Bit-Wörtern nach. Die Default-Werte entsprechen dem,
-/// was beim MG24 zu erwarten ist; die Abnahme in M2 vergleicht sie mit
-/// pyOCD am echten Board.
+/// Speicher aus 32-Bit-Wörtern nach.
 class SimulatedDap implements DapTransport {
   SimulatedDap({
     this.initialState = SimLineState.jtag,
@@ -22,10 +23,12 @@ class SimulatedDap implements DapTransport {
     Map<int, int>? memory,
     this.powerUpPolls = 2,
     this.debugLocked = false,
-    this.firmwareVersion = '2.0.0',
+    this.protocolVersion = '2.0.0',
     this.reportedPacketSize = 64,
     this.connected = true,
-  }) : apIdrs = apIdrs ?? {0: 0x84770001},
+  }) : apIdrs =
+           apIdrs ??
+           {0: 0x84770001, 1: 0x54770002, 2: 0x84770001, 3: 0x84770001},
        memory = memory ?? {0xE000ED00: 0x410FD214},
        _line = initialState;
 
@@ -40,7 +43,7 @@ class SimulatedDap implements DapTransport {
 
   /// Simuliert einen gesperrten Chip: AP-Zugriffe liefern FAULT.
   final bool debugLocked;
-  final String firmwareVersion;
+  final String protocolVersion;
   final int reportedPacketSize;
 
   /// `false` = kein Ziel am SWD-Bus (z. B. Board ohne Strom).
@@ -89,13 +92,12 @@ class SimulatedDap implements DapTransport {
   List<int> _info(int id) {
     List<int> str(String s) => [DapCmd.info, s.length + 1, ...s.codeUnits, 0];
     return switch (id) {
-      DapInfoId.vendor => str('Seeed Studio'),
-      DapInfoId.product => str('XIAO MG24 CMSIS-DAP'),
-      DapInfoId.serial => str('SIM0001'),
-      DapInfoId.protocolVersion => str('2.1.0'),
-      DapInfoId.firmwareVersion => str(firmwareVersion),
+      DapInfoId.vendor => str('Alex Taradov'),
+      DapInfoId.product => str('Generic CMSIS-DAP Adapter'),
+      DapInfoId.serial => str('9C24931E'),
+      DapInfoId.protocolVersion => str(protocolVersion),
       DapInfoId.capabilities => [DapCmd.info, 1, 0x01],
-      DapInfoId.packetCount => [DapCmd.info, 1, 1],
+      DapInfoId.packetCount => [DapCmd.info, 1, 2],
       DapInfoId.packetSize => [
         DapCmd.info,
         2,
@@ -267,7 +269,7 @@ class SimulatedDap implements DapTransport {
       case 0xFC:
         return (DapAck.ok, read ? idr : null);
       case 0x00:
-        if (read) return (DapAck.ok, _csw[apsel] ?? 0x23000040);
+        if (read) return (DapAck.ok, _csw[apsel] ?? 0x43800042);
         _csw[apsel] = wv!;
         return (DapAck.ok, null);
       case 0x04:

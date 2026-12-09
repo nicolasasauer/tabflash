@@ -89,6 +89,9 @@ class FlasherController extends ChangeNotifier {
   void _onEvent(UsbEvent e) {
     switch (e) {
       case UsbAttached(:final device):
+        // Android meldet dasselbe Einstecken oft doppelt: als Broadcast und
+        // als Activity-Intent (nach der Rückfrage „Mit TabFlash öffnen?“).
+        if (devices.any((d) => d.deviceName == device.deviceName)) return;
         _log('Eingesteckt: ${device.label}');
       case UsbDetached(:final device):
         _log('Abgezogen: ${device.label}');
@@ -191,8 +194,11 @@ class FlasherController extends ChangeNotifier {
     dap = CmsisDap(transport, log: verboseDap ? _log : null);
     probeInfo = await dap!.readInfo();
     probeInfo!.toDisplayMap().forEach((k, v) => _log('  $k: $v'));
-    if (probeInfo!.firmwareVersion != '2.0.0') {
-      _log('Hinweis: Firmware ${probeInfo!.firmwareVersion}, erwartet 2.0.0');
+    // Die "2.0.0" aus dem OpenOCD-Log ist die CMSIS-DAP-Protokollversion,
+    // keine Firmware-Version (free-dap meldet DAP_Info 0x09 leer).
+    final proto = probeInfo!.protocolVersion;
+    if (proto == null || !proto.startsWith('2.')) {
+      _log('Hinweis: CMSIS-DAP-Version $proto, erwartet 2.x (Bulk)');
     }
   }
 

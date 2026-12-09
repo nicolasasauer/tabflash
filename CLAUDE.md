@@ -25,10 +25,17 @@ Der vollständige Plan steht in `docs/PLAN.md`.
 | Ziel-MCU | EFR32MG24B220F1536IM48-B, Cortex-M33 @ 78 MHz | bestätigt (CNX, Seeed Wiki) |
 | Flash/RAM | 1536 KB intern, 256 KB RAM, 4 MB SPI-Flash extern | bestätigt (Seeed Wiki) |
 | Debug-Bridge | SAMD11, CMSIS-DAP + CDC-Seriell | bestätigt (Zephyr-Doku) |
-| USB-IDs | VID 0x2886, PID 0x0062, CMSIS-DAPv2 (Bulk), FW 2.0.0 | Forum-Log, **am Gerät prüfen (M1)** |
+| USB-IDs | VID 0x2886, PID 0x0062, CMSIS-DAP 2.0.0 (Bulk) | bestätigt am Board (M1) |
 | Flash-Startadresse | 0x08000000 | **prüfen** |
 | Flash-Seitengröße | 8 KB | **prüfen** |
 | Flash-Controller | MSC (Series 2): Adresse, Lock-Key, Befehle | **prüfen** |
+| Adapter-Firmware | free-dap (Alex Taradov), „Generic CMSIS-DAP Adapter“, DAP_Info 0x09 leer, Paketgröße 64, 2 Pakete gepuffert | bestätigt am Board |
+| USB-Interfaces | IF0 HID (CMSIS-DAP v1), IF1 Vendor Bulk (CMSIS-DAP v2, EP 0x03 out / 0x84 in), IF2 CDC-Control, IF3 CDC-Data (EP 0x07 out / 0x86 in) | bestätigt am Board |
+| DPIDR | 0x6BA02477 (DPv2, ARM) | bestätigt am Board (M2) |
+| APs | AP0 AHB3-AP (0x84770001), AP1 APB-AP (0x54770002), AP2/AP3 AHB3-AP | bestätigt am Board; Rolle von AP1–3 noch offen |
+| MEM-AP0 CSW | Reset 0x43800042, gesetzt 0x43800052 | bestätigt am Board |
+| CPUID | 0x410FD214, Cortex-M33 r0p4 | bestätigt am Board (M2) |
+| USB-Latenz | ca. 40–50 ms je DAP-Kommando (mit Rohdaten-Log) | gemessen, vor M4 klären |
 
 ARM-Standardwerte, die `dap_core` schon nutzt (Quelle jeweils im Code):
 DP-/MEM-AP-Register nach ARM IHI0031 (ADIv5.2), SWJ-Sequenzen nach ADIv5.2
@@ -53,9 +60,9 @@ test/support/simulated_dap.dart   SWD-Zielmodell für Unit-Tests
 
 | Meilenstein | Stand |
 | --- | --- |
-| M0 Grundgerüst, Manifest, device_filter | Code fertig, am Tablet prüfen |
-| M1 USB öffnen, Interfaces loggen, DAP_Info | Code fertig, am Tablet prüfen |
-| M2 SWD-Connect, DPIDR, Power-up, MEM-AP, CPUID | Code fertig, am Tablet prüfen |
+| M0 Grundgerüst, Manifest, device_filter | bestanden am Tablet |
+| M1 USB öffnen, Interfaces loggen, DAP_Info | bestanden am Tablet |
+| M2 SWD-Connect, DPIDR, Power-up, MEM-AP, CPUID | bestanden am Tablet (Abgleich mit pyOCD optional) |
 | M3 Speicherzugriff, Halt, Reset | offen |
 | M4 Flashen (HEX/BIN, MSC) | offen |
 | M5 UI, „Öffnen mit“, Log-Export | offen |
@@ -65,6 +72,9 @@ test/support/simulated_dap.dart   SWD-Zielmodell für Unit-Tests
 ## Bauen und testen
 
 - Lokal ohne Hardware: `flutter test` (simulierter DAP).
+- Echte Mitschnitte in `test/fixtures/*.log` werden von
+  `test/real_trace_test.dart` Byte für Byte abgespielt. Änderungen am
+  Protokollablauf, die davon abweichen, brechen diesen Test bewusst.
 - APK: GitHub Actions (`.github/workflows/android.yml`) baut bei jedem Push
   eine Debug-APK als Artefakt `tabflash-debug-apk`.
 - Mit PC + adb: `flutter run` aufs Tablet, Logcat-Filter `tabflash`.
