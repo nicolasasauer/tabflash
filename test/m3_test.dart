@@ -190,4 +190,29 @@ void main() {
     expect(lines[0], endsWith('AB..............'));
     expect(lines[1], startsWith('08000010  2e 2e'));
   });
+
+  group('TrustZone (M3-Befund am Board)', () {
+    test('Secure-Debug erlaubt: HNONSEC wird gelöscht, Flash lesbar', () async {
+      final (_, ap) = await _connected();
+      expect(ap.csw! & MemAp.cswHnonsec, 0);
+      expect(ap.csw, 0x03800052);
+      expect(await ap.read32(0x08000000), 0x20040000);
+    });
+
+    test('ohne Secure-Debug bleibt HNONSEC, FAULT reißt nichts mit', () async {
+      // SDEVICEEN (Bit 23) = 0: Secure-Zugriff nicht erlaubt.
+      final sim = SimulatedDap(cswReset: 0x43000042);
+      final dp = DebugPort(CmsisDap(sim));
+      await dp.connect();
+      final ap = await dp.findMemAp();
+      expect(ap.csw! & MemAp.cswHnonsec, MemAp.cswHnonsec);
+      await expectLater(
+        ap.readBlock(0x0FE08000, 4),
+        throwsA(isA<DapTransferException>()),
+      );
+      // Früher scheiterte danach jeder Zugriff am Sticky-Fehler.
+      expect((await ap.readCpuId()).isCortexM33, isTrue);
+      expect((await CortexM(ap).halt()).halted, isTrue);
+    });
+  });
 }

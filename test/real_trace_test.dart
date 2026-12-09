@@ -82,7 +82,7 @@ void main() {
 
     final ap = await dp.findMemAp();
     expect(ap.apsel, 0);
-    expect(ap.csw, 0x43800052);
+    expect(ap.csw, 0x03800052); // Secure-Zugriff (HNONSEC gelöscht)
 
     final cpuid = await ap.readCpuId();
     expect(cpuid.raw, 0x410FD214);

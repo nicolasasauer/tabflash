@@ -35,9 +35,9 @@ Der vollständige Plan steht in `docs/PLAN.md`.
 | USB-Interfaces | IF0 HID (CMSIS-DAP v1), IF1 Vendor Bulk (CMSIS-DAP v2, EP 0x03 out / 0x84 in), IF2 CDC-Control, IF3 CDC-Data (EP 0x07 out / 0x86 in) | bestätigt am Board |
 | DPIDR | 0x6BA02477 (DPv2, ARM) | bestätigt am Board (M2) |
 | APs | AP0 AHB3-AP (0x84770001), AP1 APB-AP (0x54770002), AP2/AP3 AHB3-AP | bestätigt am Board; Rolle von AP1–3 noch offen |
-| MEM-AP0 CSW | Reset 0x43800042, gesetzt 0x43800052 | bestätigt am Board |
+| MEM-AP0 CSW | Reset 0x43800042 (HNONSEC=1, SDEVICEEN=1); gesetzt 0x03800052 = Secure-Zugriff | am Board: mit HNONSEC=1 faulten Flash und DEVINFO (TrustZone). Secure wie pyOCD/OpenOCD; Fix am Board prüfen |
 | CPUID | 0x410FD214, Cortex-M33 r0p4 | bestätigt am Board (M2) |
-| USB-Latenz | ca. 40–50 ms je DAP-Kommando (mit Rohdaten-Log) | gemessen, vor M4 klären |
+| USB-Latenz | 6,1 ms je Einzelkommando ohne Log (40–50 ms waren Log-Overhead) | gemessen am Board (M3); Batch/Pipelining noch messen |
 
 ARM-Standardwerte, die `dap_core` schon nutzt (Quelle jeweils im Code):
 DP-/MEM-AP-Register nach ARM IHI0031 (ADIv5.2), SWJ-Sequenzen nach ADIv5.2
@@ -72,7 +72,7 @@ test/support/simulated_dap.dart   SWD-Zielmodell für Unit-Tests
 | M0 Grundgerüst, Manifest, device_filter | bestanden am Tablet |
 | M1 USB öffnen, Interfaces loggen, DAP_Info | bestanden am Tablet |
 | M2 SWD-Connect, DPIDR, Power-up, MEM-AP, CPUID | bestanden am Tablet (Abgleich mit pyOCD optional) |
-| M3 Speicherzugriff, Halt, Reset, DEVINFO, Messung | Code fertig, am Tablet prüfen |
+| M3 Speicherzugriff, Halt, Reset, DEVINFO, Messung | 1. Test: Secure-Zugriff fehlte (FAULT), behoben; erneut prüfen |
 | M4 Flashen (HEX/BIN, MSC) | offen |
 | M5 UI, „Öffnen mit“, Log-Export | offen |
 | M6 Serielles Terminal (CDC) | offen |

@@ -39,6 +39,8 @@ class SimulatedDap extends DapTransport {
     this.reportedPacketSize = 64,
     this.connected = true,
     this.resetBehavior = SimResetBehavior.clean,
+    this.trustZone = true,
+    this.cswReset = 0x43800042,
   }) : apIdrs =
            apIdrs ??
            {0: 0x84770001, 1: 0x54770002, 2: 0x84770001, 3: 0x84770001},
@@ -62,6 +64,13 @@ class SimulatedDap extends DapTransport {
   /// `false` = kein Ziel am SWD-Bus (z. B. Board ohne Strom).
   final bool connected;
   final SimResetBehavior resetBehavior;
+
+  /// TrustZone wie am MG24 beobachtet: Non-secure-Zugriffe (CSW.HNONSEC=1)
+  /// außerhalb des PPB (ab 0xE0000000) liefern FAULT.
+  final bool trustZone;
+
+  /// CSW nach Reset; 0x43800042 ist der am Board gelesene Wert.
+  final int cswReset;
 
   /// Speicherinhalt wie beim MG24: CPUID, DEVINFO (Aufbau nach
   /// efr32mg24_devinfo.h) und die ersten Flash-Wörter einer Firmware.
@@ -412,7 +421,7 @@ class SimulatedDap extends DapTransport {
       case 0xFC:
         return (DapAck.ok, read ? idr : null);
       case 0x00:
-        if (read) return (DapAck.ok, _csw[apsel] ?? 0x43800042);
+        if (read) return (DapAck.ok, _csw[apsel] ?? cswReset);
         _csw[apsel] = wv!;
         return (DapAck.ok, null);
       case 0x04:
@@ -421,6 +430,11 @@ class SimulatedDap extends DapTransport {
         return (DapAck.ok, null);
       case 0x0C:
         final addr = _tar[apsel] ?? 0;
+        final nonSecure = (_csw[apsel] ?? cswReset) & (1 << 30) != 0;
+        if (trustZone && nonSecure && addr < 0xE0000000) {
+          _stickyErr = true;
+          return (DapAck.fault, null);
+        }
         int? out;
         if (read) {
           out = _memRead(addr);

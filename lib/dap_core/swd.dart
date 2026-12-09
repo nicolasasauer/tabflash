@@ -356,17 +356,50 @@ class MemAp {
   int get apsel => idr.apsel;
   int? csw;
 
-  /// CSW lesen und auf 32 Bit + Single-Increment setzen, alle anderen Bits
-  /// (Prot, DbgSwEnable usw.) so lassen, wie das Ziel sie vorgibt.
+  /// CSW-Bits außer Size/AddrInc (Quellen: ARM IHI0031 "CSW";
+  /// pyOCD `coresight/ap.py`; OpenOCD `src/target/arm_adi_v5.h`).
+  ///
+  /// Bit 30 ist beim AHB5-AP HNONSEC (1 = Non-secure-Zugriff), Bit 23
+  /// SDEVICEEN/SPIDEN (1 = Secure-Debug erlaubt).
+  static const cswHnonsec = 1 << 30;
+  static const cswSdeviceEn = 1 << 23;
+
+  /// CSW lesen und auf 32 Bit + Single-Increment setzen.
+  ///
+  /// Sicherheitszustand wie pyOCD (`AHB_AP`: `_hnonsec = SECURE`, nur bei
+  /// SDEVICEEN = 0 Non-secure) und OpenOCD (`CSW_AHB_DEFAULT` ohne Bit 30):
+  /// Ist Secure-Debug erlaubt, wird HNONSEC gelöscht. Sonst faulten beim
+  /// MG24 (TrustZone) Zugriffe auf Flash und DEVINFO – am Board gesehen
+  /// mit dem Reset-CSW 0x43800042.
   Future<void> init() async {
     final cur = await dp.readAp(apsel, MemApReg.csw);
-    final v = (cur & ~0x3F) | 0x10 | 0x02; // AddrInc=01, Size=010 (32 Bit)
+    var v = (cur & ~0x3F) | 0x10 | 0x02; // AddrInc=01, Size=010 (32 Bit)
+    if (cur & cswSdeviceEn != 0) v &= ~cswHnonsec;
     await dp.writeAp(apsel, MemApReg.csw, v);
     csw = v;
     dp.log?.call(
       'MEM-AP$apsel CSW 0x${cur.toRadixString(16).padLeft(8, '0')} -> '
-      '0x${v.toRadixString(16).padLeft(8, '0')}',
+      '0x${v.toRadixString(16).padLeft(8, '0')} '
+      '(${v & cswHnonsec != 0 ? 'Non-secure' : 'Secure'})',
     );
+  }
+
+  /// Nach einem FAULT bleibt STICKYERR gesetzt, und jeder weitere AP-Zugriff
+  /// scheitert (ARM IHI0031, "CTRL/STAT"). Deshalb den Fehler sofort löschen
+  /// und erst dann weiterwerfen.
+  Future<T> _guard<T>(Future<T> Function() body) async {
+    try {
+      return await body();
+    } on DapTransferException catch (e) {
+      if (e.isFault) {
+        try {
+          await dp.clearErrors();
+        } on Exception catch (_) {
+          // Der ursprüngliche Fehler ist aussagekräftiger.
+        }
+      }
+      rethrow;
+    }
   }
 
   /// TAR-Auto-Increment ist nur innerhalb eines 1-KB-Blocks garantiert
@@ -377,16 +410,16 @@ class MemAp {
   /// Größe eines Batches für Blockzugriffe; danach meldet `onProgress`.
   static const chunkBytes = 4096;
 
-  Future<int> read32(int addr) async {
+  Future<int> read32(int addr) => _guard(() async {
     await dp.writeAp(apsel, MemApReg.tar, addr);
     return dp.readAp(apsel, MemApReg.drw);
-  }
+  });
 
-  Future<void> write32(int addr, int value) async {
+  Future<void> write32(int addr, int value) => _guard(() async {
     await dp.writeAp(apsel, MemApReg.tar, addr);
     await dp.writeAp(apsel, MemApReg.drw, value);
     await dp.readDp(DpReg.rdbuff); // Schreibvorgang abschließen
-  }
+  });
 
   Future<CpuId> readCpuId() async => CpuId(await read32(CpuId.address));
 
@@ -396,8 +429,16 @@ class MemAp {
     int addr,
     int words, {
     void Function(int doneBytes)? onProgress,
-  }) async {
+  }) {
     _checkAligned(addr);
+    return _guard(() => _readBlock(addr, words, onProgress));
+  }
+
+  Future<List<int>> _readBlock(
+    int addr,
+    int words,
+    void Function(int doneBytes)? onProgress,
+  ) async {
     final out = <int>[];
     var a = addr;
     var left = words;
@@ -440,8 +481,16 @@ class MemAp {
     int addr,
     List<int> values, {
     void Function(int doneBytes)? onProgress,
-  }) async {
+  }) {
     _checkAligned(addr);
+    return _guard(() => _writeBlock(addr, values, onProgress));
+  }
+
+  Future<void> _writeBlock(
+    int addr,
+    List<int> values,
+    void Function(int doneBytes)? onProgress,
+  ) async {
     var a = addr;
     var i = 0;
     while (i < values.length) {
