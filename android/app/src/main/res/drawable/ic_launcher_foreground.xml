@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- TabFlash-Icon: Chip mit Blitz. 108×108 dp, Inhalt innerhalb der
+     66-dp-Sicherheitszone für adaptive Icons. Der Blitz ist per evenOdd
+     ausgespart, damit dieselbe Form auch als monochromes Icon taugt. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Pins -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M27,42h7v4h-7z M27,52h7v4h-7z M27,62h7v4h-7z
+            M74,42h7v4h-7z M74,52h7v4h-7z M74,62h7v4h-7z
+            M42,27h4v7h-4z M52,27h4v7h-4z M62,27h4v7h-4z
+            M42,74h4v7h-4z M52,74h4v7h-4z M62,74h4v7h-4z" />
+    <!-- Gehäuse mit ausgespartem Blitz -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M40,34H68A6,6 0,0 1,74 40V68A6,6 0,0 1,68 74H40A6,6 0,0 1,34 68V40A6,6 0,0 1,40 34Z
+            M58,37L44,57H53L49,71L64,50H55L60,37Z" />
+</vector>
