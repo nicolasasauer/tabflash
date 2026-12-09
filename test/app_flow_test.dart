@@ -1,0 +1,167 @@
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart' show Key;
+import 'package:material_ui/material_ui.dart' show SelectableText;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:tabflash/main.dart';
+import 'package:tabflash/ui/flasher_controller.dart';
+
+import 'support/simulated_dap.dart';
+
+/// Gerätebeschreibung, wie `UsbBridge.kt` sie liefert. Aufbau nach der
+/// Zephyr-Doku (CMSIS-DAP + CDC); die echten Werte zeigt M1 im Log.
+Map<String, Object?> _xiao({bool permission = true}) => {
+  'deviceName': '/dev/bus/usb/001/002',
+  'vendorId': 0x2886,
+  'productId': 0x0062,
+  'manufacturerName': 'Seeed Studio',
+  'productName': 'XIAO MG24',
+  'serialNumber': 'ABC123',
+  'version': '2.00',
+  'hasPermission': permission,
+  'interfaces': [
+    {
+      'id': 0,
+      'alternateSetting': 0,
+      'name': 'CMSIS-DAP v2 Interface',
+      'interfaceClass': 0xFF,
+      'interfaceSubclass': 0,
+      'interfaceProtocol': 0,
+      'endpoints': [
+        {
+          'address': 0x01,
+          'direction': 'out',
+          'type': 'bulk',
+          'maxPacketSize': 64,
+          'interval': 0,
+        },
+        {
+          'address': 0x82,
+          'direction': 'in',
+          'type': 'bulk',
+          'maxPacketSize': 64,
+          'interval': 0,
+        },
+      ],
+    },
+    {
+      'id': 1,
+      'alternateSetting': 0,
+      'name': null,
+      'interfaceClass': 0x02,
+      'interfaceSubclass': 2,
+      'interfaceProtocol': 1,
+      'endpoints': [
+        {
+          'address': 0x83,
+          'direction': 'in',
+          'type': 'interrupt',
+          'maxPacketSize': 8,
+          'interval': 10,
+        },
+      ],
+    },
+    {
+      'id': 2,
+      'alternateSetting': 0,
+      'name': null,
+      'interfaceClass': 0x0A,
+      'interfaceSubclass': 0,
+      'interfaceProtocol': 0,
+      'endpoints': [
+        {
+          'address': 0x04,
+          'direction': 'out',
+          'type': 'bulk',
+          'maxPacketSize': 64,
+          'interval': 0,
+        },
+        {
+          'address': 0x85,
+          'direction': 'in',
+          'type': 'bulk',
+          'maxPacketSize': 64,
+          'interval': 0,
+        },
+      ],
+    },
+  ],
+};
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  final calls = <String>[];
+
+  setUp(() {
+    calls.clear();
+    messenger.setMockMethodCallHandler(const MethodChannel('tabflash/usb'), (
+      call,
+    ) async {
+      calls.add(call.method);
+      return switch (call.method) {
+        'listDevices' => [_xiao(permission: false)],
+        'launchDevice' => null,
+        'requestPermission' => true,
+        'open' => _xiao(),
+        'claimInterface' => true,
+        'close' => null,
+        _ => throw MissingPluginException(call.method),
+      };
+    });
+    messenger.setMockMethodCallHandler(
+      const MethodChannel('tabflash/usb_events'),
+      (call) async => null,
+    );
+  });
+
+  testWidgets('M1 + M2 Ablauf mit simuliertem DAP', (tester) async {
+    tester.view.physicalSize = const Size(1600, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    Finder value(String v) =>
+        find.byWidgetPredicate((w) => w is SelectableText && w.data == v);
+    final sim = SimulatedDap();
+    final c = FlasherController(
+      transportFactory: (_, intf) {
+        expect(intf.id, 0);
+        return sim;
+      },
+    );
+    await c.init();
+    await tester.pumpWidget(TabFlashApp(controller: c));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('nicht verbunden'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('connectProbe')));
+    await tester.pumpAndSettle();
+    expect(
+      calls,
+      containsAllInOrder(['requestPermission', 'open', 'claimInterface']),
+    );
+    expect(value('2.0.0'), findsOneWidget);
+    expect(c.logText, contains('CMSIS-DAP v2 Interface'));
+
+    await tester.tap(find.byKey(const Key('connectTarget')));
+    await tester.pumpAndSettle();
+    expect(c.state, ProbeState.targetConnected);
+    expect(value('0x6ba02477'), findsOneWidget);
+    expect(find.textContaining('Cortex-M33'), findsWidgets);
+    expect(c.log.where((l) => l.isError), isEmpty);
+  });
+
+  testWidgets('Fehler landen lesbar im Log', (tester) async {
+    final c = FlasherController(
+      transportFactory: (_, _) => SimulatedDap(connected: false),
+    );
+    await c.init();
+    await tester.pumpWidget(TabFlashApp(controller: c));
+    await tester.tap(find.byKey(const Key('connectTarget')));
+    await tester.pumpAndSettle();
+    expect(c.state, ProbeState.probeConnected);
+    expect(
+      c.log.where((l) => l.isError).single.text,
+      contains('Kein SWD-Ziel'),
+    );
+  });
+}

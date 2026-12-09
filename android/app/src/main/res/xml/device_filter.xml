@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Seeed XIAO MG24 (Sense): SAMD11-CMSIS-DAP-Bridge, VID 0x2886 / PID 0x0062.
+     Quelle: OpenOCD-Log im Seeed-Forum, siehe docs/PLAN.md. Am Gerät prüfen. -->
+<resources>
+    <usb-device vendor-id="10374" product-id="98" />
+</resources>
