@@ -41,7 +41,12 @@ class SimulatedDap extends DapTransport {
     this.resetBehavior = SimResetBehavior.clean,
     this.trustZone = true,
     this.cswReset = 0x43800042,
-  }) : apIdrs =
+    this.mscLockedAtStart = true,
+    this.wordBusyReads = 1,
+    this.eraseBusyReads = 3,
+    Set<int>? lockedPages,
+  }) : lockedPages = lockedPages ?? {},
+       apIdrs =
            apIdrs ??
            {0: 0x84770001, 1: 0x54770002, 2: 0x84770001, 3: 0x84770001},
        memory = memory ?? defaultMemory(),
@@ -71,6 +76,58 @@ class SimulatedDap extends DapTransport {
 
   /// CSW nach Reset; 0x43800042 ist der am Board gelesene Wert.
   final int cswReset;
+
+  // --- Flash-Controller (MSC) nach efr32mg24_msc.h / em_msc.c -------------
+
+  /// Sind die MSC-Register anfangs gesperrt (REGLOCK)? Nach einem Reset ist
+  /// das beim echten Chip nicht so, eine Firmware kann sie aber sperren.
+  final bool mscLockedAtStart;
+
+  /// So viele STATUS-Lesungen bleibt WDATAREADY nach einem WDATA-Write 0.
+  final int wordBusyReads;
+
+  /// So viele STATUS-Lesungen bleibt BUSY nach ERASEPAGE gesetzt.
+  int eraseBusyReads;
+
+  /// Per PAGELOCK gesperrte Seiten (Seitenadressen).
+  final Set<int> lockedPages;
+
+  /// Defekte Flash-Wörter: Beim Schreiben bleiben die unteren 16 Bit 0.
+  final Set<int> brokenFlashWords = {};
+
+  bool get mscRegLocked => _mscRegLock;
+  bool get mscWriteEnabled => _mscWriteCtrl & 1 != 0;
+
+  static const flashBase = 0x08000000;
+  static const flashSize = 0x180000;
+  static const flashPageSize = 0x2000;
+  static const _mscBase = 0x40030000;
+  static const _cmuClkEn1 = 0x40008068;
+
+  int cmuClkEn1 = 0;
+  late bool _mscRegLock = mscLockedAtStart;
+  int _mscWriteCtrl = 0;
+  int _mscAddrB = 0;
+  int _mscBurstPage = 0;
+  bool _mscInvAddr = false;
+  bool _mscLockedErr = false;
+  int _mscBusy = 0;
+  int _mscWDataBusy = 0;
+
+  /// Gelöschte Seiten in Reihenfolge, für Tests.
+  final List<int> erasedPages = [];
+
+  /// WDATA-Writes, die verloren gingen, weil WDATAREADY 0 war.
+  int wdataOverflows = 0;
+
+  /// Direkte Bus-Writes in den Flash (beim echten Chip ein Fehler).
+  int directFlashWrites = 0;
+
+  int _matchRetry = 0;
+  int _matchMask = 0xFFFFFFFF;
+
+  static bool isFlash(int addr) =>
+      addr >= flashBase && addr < flashBase + flashSize;
 
   /// Speicherinhalt wie beim MG24: CPUID, DEVINFO (Aufbau nach
   /// efr32mg24_devinfo.h) und die ersten Flash-Wörter einer Firmware.
@@ -136,7 +193,7 @@ class SimulatedDap extends DapTransport {
       DapCmd.hostStatus => [cmd, 0],
       DapCmd.connect => [cmd, request[1] == 2 ? 0 : 1],
       DapCmd.disconnect => [cmd, 0],
-      DapCmd.transferConfigure => [cmd, 0],
+      DapCmd.transferConfigure => _transferConfigure(request),
       DapCmd.swjClock => [cmd, 0],
       DapCmd.swdConfigure => [cmd, 0],
       DapCmd.swjSequence => _swjSequence(request),
@@ -147,6 +204,11 @@ class SimulatedDap extends DapTransport {
       _ => [0xFF],
     };
     return Uint8List.fromList(out);
+  }
+
+  List<int> _transferConfigure(Uint8List req) {
+    _matchRetry = req[4] | (req[5] << 8);
+    return [DapCmd.transferConfigure, 0];
   }
 
   List<int> _info(int id) {
@@ -250,8 +312,10 @@ class SimulatedDap extends DapTransport {
       final ap = r & 1 == 1;
       final read = r & 2 == 2;
       final a = r & 0x0C;
+      final matchValue = read && r & 0x10 != 0;
+      final matchMask = !read && r & 0x20 != 0;
       int? wv;
-      if (!read) {
+      if (!read || matchValue) {
         wv =
             req[p] |
             (req[p + 1] << 8) |
@@ -259,9 +323,37 @@ class SimulatedDap extends DapTransport {
             (req[p + 3] << 24);
         p += 4;
       }
+      if (matchMask) {
+        _matchMask = wv!;
+        done++;
+        continue;
+      }
       if (!connected || _line != SimLineState.swd || !_lineResetSinceSwitch) {
         status = DapAck.noAck;
         break;
+      }
+      if (matchValue) {
+        // Wie free-dap `dap_transfer`: bei AP erst ein geposteter Read, dann
+        // bis zu match_retry Versuche; keine Daten in der Antwort.
+        var ack = DapAck.ok;
+        var matched = false;
+        if (ap) (ack, _) = _apAccess(true, a, null);
+        for (var k = 0; ack == DapAck.ok && k < _matchRetry; k++) {
+          final (ak, v) = ap
+              ? _apAccess(true, a, null)
+              : _dpAccess(true, a, null);
+          ack = ak;
+          if (ak == DapAck.ok && v! & _matchMask == wv) {
+            matched = true;
+            break;
+          }
+        }
+        if (ack != DapAck.ok || !matched) {
+          status = ack | (matched ? 0 : DapAck.mismatchBit);
+          break;
+        }
+        done++;
+        continue;
       }
       final (ack, value) = ap ? _apAccess(read, a, wv) : _dpAccess(read, a, wv);
       if (ack != DapAck.ok) {
@@ -327,11 +419,101 @@ class SimulatedDap extends DapTransport {
 
   // --- Speicher mit Debug-Registern -----------------------------------------
 
-  int _memRead(int addr) => switch (addr) {
-    0xE000EDF0 => _dhcsr(),
-    0xE000EDFC => _demcr,
-    _ => memory[addr] ?? 0,
-  };
+  int _memRead(int addr) {
+    if (addr >= _mscBase && addr < _mscBase + 0x3000) return _mscRead(addr);
+    return switch (addr) {
+      0xE000EDF0 => _dhcsr(),
+      0xE000EDFC => _demcr,
+      _cmuClkEn1 => cmuClkEn1,
+      _ => memory[addr] ?? (isFlash(addr) ? 0xFFFFFFFF : 0),
+    };
+  }
+
+  bool get _mscClock => cmuClkEn1 & (1 << 16) != 0;
+
+  int _mscRead(int addr) {
+    if (!_mscClock) return 0;
+    switch (addr - _mscBase) {
+      case 0x0C:
+        return _mscWriteCtrl;
+      case 0x14:
+        return _mscAddrB;
+      case 0x1C:
+        var v = 0;
+        if (_mscBusy > 0) v |= 0x1 | 0x20; // BUSY, PENDING
+        if (_mscLockedErr) v |= 0x2;
+        if (_mscInvAddr) v |= 0x4;
+        if (_mscWDataBusy == 0) v |= 0x8;
+        if (_mscRegLock) v |= 0x10000;
+        if (_mscBusy > 0) _mscBusy--;
+        if (_mscWDataBusy > 0) _mscWDataBusy--;
+        return v;
+      case 0x3C:
+        return _mscRegLock ? 1 : 0;
+      default:
+        return 0;
+    }
+  }
+
+  void _mscWrite(int addr, int v) {
+    if (!_mscClock) return;
+    final off = addr - _mscBase;
+    if (off == 0x3C) {
+      _mscRegLock = v != 0x1B71;
+      return;
+    }
+    if (_mscRegLock) {
+      _mscLockedErr = true;
+      return;
+    }
+    switch (off) {
+      case 0x0C:
+        _mscWriteCtrl = v;
+      case 0x100C: // WRITECTRL_SET
+        _mscWriteCtrl |= v;
+      case 0x200C: // WRITECTRL_CLR
+        _mscWriteCtrl &= ~v;
+      case 0x14:
+        _mscAddrB = v;
+        _mscBurstPage = v & ~(flashPageSize - 1);
+        _mscInvAddr = !isFlash(v);
+        _mscLockedErr = false;
+      case 0x18:
+        if (_mscWriteCtrl & 1 == 0 || _mscInvAddr) return;
+        if (_mscWDataBusy > 0) {
+          wdataOverflows++;
+          return;
+        }
+        if (_mscAddrB & ~(flashPageSize - 1) != _mscBurstPage) {
+          _mscInvAddr = true; // Burst über das Seitenende hinaus
+          return;
+        }
+        if (lockedPages.contains(_mscAddrB & ~(flashPageSize - 1))) {
+          _mscLockedErr = true;
+          return;
+        }
+        var w = _memRead(_mscAddrB) & v; // nur 1 -> 0
+        if (brokenFlashWords.contains(_mscAddrB)) w &= 0xFFFF0000;
+        memory[_mscAddrB] = w;
+        _mscAddrB += 4;
+        _mscWDataBusy = wordBusyReads;
+      case 0x10:
+        if (v & 0x2 != 0) {
+          if (_mscWriteCtrl & 1 == 0 || _mscInvAddr) return;
+          final page = _mscAddrB & ~(flashPageSize - 1);
+          if (lockedPages.contains(page)) {
+            _mscLockedErr = true;
+            return;
+          }
+          for (var a = page; a < page + flashPageSize; a += 4) {
+            memory.remove(a);
+          }
+          erasedPages.add(page);
+          _mscBusy = eraseBusyReads;
+        }
+        if (v & 0x4 != 0) _mscBusy = _mscBusy > 1 ? _mscBusy : 1;
+    }
+  }
 
   int _dhcsr() {
     var v = 0;
@@ -342,10 +524,23 @@ class SimulatedDap extends DapTransport {
     return v;
   }
 
-  void _memWrite(int addr, int v) {
+  /// Liefert false, wenn der Buszugriff scheitert (FAULT).
+  bool _memWrite(int addr, int v) {
+    if (addr >= _mscBase && addr < _mscBase + 0x3000) {
+      _mscWrite(addr, v);
+      return true;
+    }
+    if (isFlash(addr)) {
+      directFlashWrites++;
+      return false;
+    }
     switch (addr) {
+      case _cmuClkEn1:
+        cmuClkEn1 = v;
+      case const (_cmuClkEn1 + 0x1000): // SET-Alias
+        cmuClkEn1 |= v;
       case 0xE000EDF0:
-        if (v >> 16 != 0xA05F) return; // ohne DBGKEY ignoriert
+        if (v >> 16 != 0xA05F) return true; // ohne DBGKEY ignoriert
         _debugEn = v & 1 != 0;
         coreHalted = _debugEn && v & 2 != 0;
       case 0xE000EDFC:
@@ -355,6 +550,7 @@ class SimulatedDap extends DapTransport {
       default:
         memory[addr] = v;
     }
+    return true;
   }
 
   void _systemReset() {
@@ -430,21 +626,31 @@ class SimulatedDap extends DapTransport {
         return (DapAck.ok, null);
       case 0x0C:
         final addr = _tar[apsel] ?? 0;
-        final nonSecure = (_csw[apsel] ?? cswReset) & (1 << 30) != 0;
-        if (trustZone && nonSecure && addr < 0xE0000000) {
-          _stickyErr = true;
-          return (DapAck.fault, null);
+        final r = _bus(apsel, addr, read, wv);
+        if (r.$1 == DapAck.ok && (_csw[apsel] ?? 0) & 0x30 == 0x10) {
+          _tar[apsel] = addr + 4;
         }
-        int? out;
-        if (read) {
-          out = _memRead(addr);
-        } else {
-          _memWrite(addr, wv!);
-        }
-        if ((_csw[apsel] ?? 0) & 0x30 == 0x10) _tar[apsel] = addr + 4;
-        return (DapAck.ok, out);
+        return r;
+      case 0x10 || 0x14 || 0x18 || 0x1C:
+        // BD0..BD3: TAR[31:4] + Registeroffset, kein Auto-Increment.
+        final addr = ((_tar[apsel] ?? 0) & ~0xF) | (reg & 0xC);
+        return _bus(apsel, addr, read, wv);
       default:
         return (DapAck.ok, read ? 0 : null);
     }
+  }
+
+  (int, int?) _bus(int apsel, int addr, bool read, int? wv) {
+    final nonSecure = (_csw[apsel] ?? cswReset) & (1 << 30) != 0;
+    if (trustZone && nonSecure && addr < 0xE0000000) {
+      _stickyErr = true;
+      return (DapAck.fault, null);
+    }
+    if (read) return (DapAck.ok, _memRead(addr));
+    if (!_memWrite(addr, wv!)) {
+      _stickyErr = true;
+      return (DapAck.fault, null);
+    }
+    return (DapAck.ok, null);
   }
 }

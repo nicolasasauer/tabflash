@@ -1,4 +1,6 @@
 import '../dap_core/swd.dart';
+import '../formats/firmware_image.dart';
+import 'efr32mg24_msc.dart';
 import 'flash_target.dart';
 
 /// Silicon Labs EFR32MG24 (Series 2), wie auf dem XIAO MG24.
@@ -45,6 +47,21 @@ class Efr32Mg24 implements FlashTarget {
     final w = await ap.readBlock(devinfoBase, _wordsToRead);
     return decodeDeviceInfo(w);
   }
+
+  @override
+  Future<FlashResult> program(
+    MemAp ap,
+    FirmwareImage image, {
+    bool verify = true,
+    void Function(FlashProgress progress)? onProgress,
+    void Function(String line)? log,
+  }) => Efr32Mg24Flash(
+    ap,
+    flashBase: flashBase,
+    flashSize: flashSize,
+    pageSize: pageSize,
+    log: log,
+  ).program(image, verify: verify, onProgress: onProgress);
 
   /// Dekodiert die ersten 0x50 Byte von DEVINFO.
   static Map<String, String> decodeDeviceInfo(List<int> w) {

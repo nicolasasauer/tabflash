@@ -238,6 +238,67 @@ class _StatusPanel extends StatelessWidget {
             }),
           ),
         const SizedBox(height: 20),
+        Text('Firmware flashen (M4)', style: theme.textTheme.titleSmall),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            OutlinedButton.icon(
+              key: const Key('pickFirmware'),
+              onPressed: c.busy ? null : c.pickFirmware,
+              icon: const Icon(Icons.folder_open),
+              label: const Text('Datei wählen (HEX/ELF/BIN)'),
+            ),
+            FilledButton.icon(
+              key: const Key('flash'),
+              onPressed: c.busy || device == null || c.firmware == null
+                  ? null
+                  : c.flashFirmware,
+              icon: const Icon(Icons.bolt),
+              label: const Text('Flashen'),
+            ),
+          ],
+        ),
+        CheckboxListTile(
+          key: const Key('runAfterFlash'),
+          contentPadding: EdgeInsets.zero,
+          controlAffinity: ListTileControlAffinity.leading,
+          title: const Text('Danach starten (Reset)'),
+          value: c.runAfterFlash,
+          onChanged: c.busy ? null : (v) => c.setRunAfterFlash(v ?? true),
+        ),
+        if (c.flashProgress case final p?)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '${p.phase.label}: ${(p.fraction * 100).toStringAsFixed(0)} %',
+                ),
+                const SizedBox(height: 4),
+                LinearProgressIndicator(value: p.fraction),
+              ],
+            ),
+          ),
+        if (c.firmware case final fw?)
+          _KeyValues({
+            'Datei': c.firmwareName ?? '?',
+            'Format': fw.format,
+            'Bereich':
+                '0x${fw.startAddress.toRadixString(16).padLeft(8, '0')}–'
+                '0x${(fw.endAddress - 1).toRadixString(16).padLeft(8, '0')}',
+            'Daten':
+                '${fw.totalBytes} Byte in ${fw.segments.length} Segment(en)',
+            if (c.lastFlash case final r?)
+              'Letztes Flashen':
+                  '${r.pages} Seite(n), Schreiben '
+                  '${(r.writeTime.inMilliseconds / 1000).toStringAsFixed(1)} s, '
+                  'Prüfen ${(r.verifyTime.inMilliseconds / 1000).toStringAsFixed(1)} s',
+          }),
+        const SizedBox(height: 20),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('DAP-Rohdaten loggen'),

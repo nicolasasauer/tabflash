@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart' show Key;
 import 'package:material_ui/material_ui.dart' show SelectableText;
@@ -5,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:tabflash/main.dart';
 import 'package:tabflash/ui/flasher_controller.dart';
 
+import 'support/hex_writer.dart';
 import 'support/simulated_dap.dart';
 
 /// Gerätebeschreibung, wie `UsbBridge.kt` sie liefert. Aufbau nach der
@@ -196,5 +199,76 @@ void main() {
     expect(c.benchmark?.workingDepths, {1, 2});
     expect(c.pipelineDepth, c.benchmark!.bestDepth);
     expect(c.log.where((l) => l.isError), isEmpty, reason: c.logText);
+  });
+
+  testWidgets('M4: HEX wählen, flashen, prüfen, starten', (tester) async {
+    tester.view.physicalSize = const Size(1600, 2600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final data = [for (var i = 0; i < 600; i++) (i * 13) & 0xFF];
+    data.setRange(0, 8, [0x00, 0x10, 0x00, 0x20, 0x71, 0x01, 0x00, 0x08]);
+    final hex = toIntelHex({0x08000000: data});
+    messenger.setMockMethodCallHandler(const MethodChannel('tabflash/files'), (
+      call,
+    ) async {
+      expect(call.method, 'pickFile');
+      return {
+        'name': 'blink.ino.hex',
+        'bytes': Uint8List.fromList(ascii.encode(hex)),
+      };
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(
+        const MethodChannel('tabflash/files'),
+        null,
+      ),
+    );
+    final sim = SimulatedDap();
+    final c = FlasherController(transportFactory: (_, _) => sim);
+    await c.init();
+    await tester.pumpWidget(TabFlashApp(controller: c));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('pickFirmware')));
+    await tester.pumpAndSettle();
+    expect(c.firmware?.format, 'Intel HEX');
+    expect(
+      c.logText,
+      contains('Vektortabelle: SP 0x20001000, Reset 0x8000171'),
+    );
+    expect(
+      find.byWidgetPredicate(
+        (w) => w is SelectableText && w.data == 'blink.ino.hex',
+      ),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.byKey(const Key('flash')));
+    await tester.pumpAndSettle();
+    expect(c.log.where((l) => l.isError), isEmpty, reason: c.logText);
+    expect(c.lastFlash?.verified, isTrue);
+    expect(sim.memory[0x08000000], 0x20001000);
+    expect(sim.memory[0x08000004], 0x08000171);
+    expect(sim.erasedPages, [0x08000000]);
+    expect(sim.coreHalted, isFalse); // danach gestartet
+    expect(sim.resetCount, 2); // Reset + Halt vorher, Reset danach
+    expect(c.logText, contains('Prüfung OK'));
+    expect(c.logText, contains('Firmware gestartet'));
+  });
+
+  testWidgets('M4: kaputte Datei wird gemeldet, Flashen bleibt aus', (
+    tester,
+  ) async {
+    final c = FlasherController(transportFactory: (_, _) => SimulatedDap());
+    await c.init();
+    await tester.pumpWidget(TabFlashApp(controller: c));
+    c.loadFirmwareBytes(
+      'kaputt.hex',
+      Uint8List.fromList(ascii.encode(':0400000001020304F3\n:00000001FF\n')),
+    );
+    await tester.pumpAndSettle();
+    expect(c.firmware, isNull);
+    expect(c.log.last.isError, isTrue);
+    expect(c.log.last.text, contains('Prüfsumme'));
   });
 }

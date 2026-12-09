@@ -9,7 +9,10 @@ import '../dap_core/cortex_m.dart';
 import '../dap_core/dap_transport.dart';
 import '../dap_core/hexdump.dart';
 import '../dap_core/swd.dart';
+import '../formats/firmware_loader.dart';
 import '../targets/efr32mg24.dart';
+import '../targets/flash_target.dart';
+import '../usb/file_bridge.dart';
 import '../usb/usb_bridge.dart';
 import '../usb/usb_dap_transport.dart';
 
@@ -34,13 +37,19 @@ class LogLine {
 }
 
 /// Zustand und Abläufe: Gerät finden, DAP-Info, SWD-Verbindung (M0–M2),
-/// Speicher, Halt/Reset und Geschwindigkeitsmessung (M3).
+/// Speicher, Halt/Reset und Geschwindigkeitsmessung (M3), Flashen (M4).
 class FlasherController extends ChangeNotifier {
-  FlasherController({UsbBridge? bridge, TransportFactory? transportFactory})
-    : bridge = bridge ?? UsbBridge(),
-      _transportFactory = transportFactory ?? ((b, i) => UsbDapTransport(b, i));
+  FlasherController({
+    UsbBridge? bridge,
+    TransportFactory? transportFactory,
+    FileBridge? files,
+  }) : bridge = bridge ?? UsbBridge(),
+       files = files ?? FileBridge(),
+       _transportFactory =
+           transportFactory ?? ((b, i) => UsbDapTransport(b, i));
 
   final UsbBridge bridge;
+  final FileBridge files;
   final TransportFactory _transportFactory;
   StreamSubscription<UsbEvent>? _sub;
 
@@ -64,6 +73,15 @@ class FlasherController extends ChangeNotifier {
   Map<String, String>? deviceInfo;
   DapBenchmarkResult? benchmark;
   final target = const Efr32Mg24();
+
+  // M4
+  FirmwareImage? firmware;
+  String? firmwareName;
+  FlashProgress? flashProgress;
+  FlashResult? lastFlash;
+
+  /// Nach dem Flashen per Reset starten.
+  bool runAfterFlash = true;
 
   bool get targetReady => core != null;
 
@@ -345,5 +363,105 @@ class FlasherController extends ChangeNotifier {
     }
     dap!.transport.pipelineDepth = r.bestDepth;
     _log('Pipeline-Tiefe jetzt ${r.bestDepth}');
+  });
+
+  // --- M4 --------------------------------------------------------------------
+
+  /// Datei über die Systemauswahl laden.
+  Future<void> pickFirmware() => _run('Datei laden', () async {
+    final f = await files.pickFile();
+    if (f == null) return;
+    loadFirmwareBytes(f.name, f.bytes);
+  });
+
+  /// Firmware aus Bytes laden (HEX, ELF oder BIN ab Flash-Anfang).
+  void loadFirmwareBytes(String name, Uint8List bytes) {
+    final FirmwareImage img;
+    try {
+      img = loadFirmware(name, bytes, binBase: target.flashBase);
+    } on FirmwareFormatException catch (e) {
+      _log('$name: $e', error: true);
+      return;
+    }
+    firmware = img;
+    firmwareName = name;
+    lastFlash = null;
+    _log(
+      'Firmware geladen: $name (${img.format}, ${bytes.length} Byte Datei, '
+      '${img.totalBytes} Byte Daten)',
+    );
+    for (final s in img.segments) {
+      _log('  $s');
+    }
+    final end = target.flashBase + target.flashSize;
+    if (img.startAddress < target.flashBase || img.endAddress > end) {
+      _log(
+        'Achtung: Daten außerhalb des Flash '
+        '(0x${target.flashBase.toRadixString(16)}–'
+        '0x${(end - 1).toRadixString(16)}) – so nicht flashbar',
+        error: true,
+      );
+    }
+    final v = img.vectorsAt(img.startAddress);
+    if (v != null) {
+      final (sp, reset) = v;
+      final spOk =
+          sp >= 0x20000000 && sp <= 0x20040000; // SRAM, siehe CLAUDE.md
+      final resetOk =
+          reset & 1 == 1 && reset >= img.startAddress && reset < end;
+      _log(
+        '  Vektortabelle: SP 0x${sp.toRadixString(16)}, Reset 0x'
+        '${reset.toRadixString(16)}'
+        '${spOk && resetOk ? '' : ' – sieht nicht nach Cortex-M-Vektoren aus'}',
+      );
+    }
+    notifyListeners();
+  }
+
+  void setRunAfterFlash(bool v) {
+    runAfterFlash = v;
+    notifyListeners();
+  }
+
+  /// Reset mit Halt, betroffene Seiten löschen, schreiben, prüfen, starten.
+  Future<void> flashFirmware() => _run('Flashen', () async {
+    final img = firmware;
+    if (img == null) throw StateError('Keine Firmware geladen');
+    await _ensureTarget();
+    final d = dap!;
+    // Tiefe 2 hat sich am Board bewährt (M3-Messung); ohne Messung nur dann,
+    // wenn der Adapter 2 Pakete puffert.
+    if (benchmark == null &&
+        (probeInfo?.packetCount ?? 1) >= 2 &&
+        d.transport.pipelineDepth < 2) {
+      d.transport.pipelineDepth = 2;
+      _log('Pipeline-Tiefe 2 für das Flashen');
+    }
+    _log('Reset mit Halt vor dem Flashen');
+    coreStatus = await core!.reset(halt: true);
+    flashProgress = const FlashProgress(FlashPhase.prepare, 0, 1);
+    notifyListeners();
+    try {
+      final r = await target.program(
+        memAp!,
+        img,
+        log: _log,
+        onProgress: (p) {
+          flashProgress = p;
+          notifyListeners();
+        },
+      );
+      lastFlash = r;
+      _log(
+        'Flashen erfolgreich: $firmwareName, ${r.pages} Seite(n), '
+        '${r.bytes} Byte',
+      );
+    } finally {
+      flashProgress = null;
+    }
+    if (runAfterFlash) {
+      coreStatus = await core!.reset();
+      _log('Firmware gestartet');
+    }
   });
 }

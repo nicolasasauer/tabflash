@@ -34,6 +34,13 @@ abstract final class MemApReg {
   static const csw = 0x00;
   static const tar = 0x04;
   static const drw = 0x0C;
+
+  /// Banked Data BD0..BD3 (Bank 1): Zugriff auf TAR[31:4] + 0x0/0x4/0x8/0xC
+  /// ohne Auto-Increment (ARM IHI0031, MEM-AP "BD0-BD3").
+  static const bd0 = 0x10;
+  static const bd1 = 0x14;
+  static const bd2 = 0x18;
+  static const bd3 = 0x1C;
   static const idr = 0xFC;
 }
 
@@ -518,6 +525,36 @@ class MemAp {
       i = end;
       onProgress?.call(i * 4);
     }
+  }
+
+  /// Führt Zugriffe auf einen 16-Byte-Registerblock ab [base] über die
+  /// Banked-Data-Register aus (ARM IHI0031, MEM-AP "BD0-BD3"): BD0..BD3
+  /// greifen auf base+0x0..0xC zu, ohne TAR neu zu schreiben. So passen
+  /// abwechselnde Zugriffe auf zwei Register eines Peripherieblocks
+  /// (z. B. Datenregister schreiben, Status abfragen) in einen Batch.
+  ///
+  /// [build] füllt den Batch mit AP-Transfers auf die Adressen 0x0..0xC
+  /// (entspricht BD0..BD3). TAR und SELECT werden im selben Batch gesetzt.
+  Future<void> runBanked(int base, void Function(DapBatch batch) build) {
+    if (base & 0xF != 0) {
+      throw ArgumentError(
+        'Basis 0x${base.toRadixString(16)} nicht 16-Byte-ausgerichtet',
+      );
+    }
+    return _guard(() async {
+      final sel0 = (apsel & 0xFF) << 24;
+      final sel1 = sel0 | (1 << 4); // APBANKSEL = 1 (BD0..BD3)
+      final b = DapBatch(dp.dap.packetSize)
+        ..transfer([
+          DapTransferRequest.writeDp(DpReg.select, sel0),
+          DapTransferRequest.writeAp(MemApReg.tar, base),
+          DapTransferRequest.writeDp(DpReg.select, sel1),
+        ]);
+      build(b);
+      dp._select = null; // Bei Fehlern ist SELECT unbekannt.
+      await dp.dap.run(b);
+      dp._select = sel1;
+    });
   }
 
   /// Liest [length] Bytes ab [addr] (beides 4-Byte-ausgerichtet).

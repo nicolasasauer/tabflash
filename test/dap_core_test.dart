@@ -185,4 +185,39 @@ void main() {
       expect(DapAck.describe(0x09), 'OK, SWD-Protokollfehler');
     });
   });
+
+  group('Match-Transfers', () {
+    test('Request-Bytes nach CMSIS-DAP-Referenz', () {
+      final m = DapTransferRequest.matchAp(0xC, 0x8);
+      expect(m.requestByte, 0x1F); // AP, Read, A=0xC, Match Value
+      expect(m.returnsData, isFalse);
+      expect(m.requestLength, 5);
+      final mask = DapTransferRequest.setMatchMask(0x21);
+      expect(mask.requestByte, 0x20);
+      expect(mask.responseLength, 0);
+      final out = <int>[];
+      mask.encodeTo(out);
+      expect(out, [0x20, 0x21, 0, 0, 0]);
+    });
+
+    test('Mismatch wird als solcher gemeldet', () async {
+      final sim = SimulatedDap();
+      final dp = DebugPort(CmsisDap(sim));
+      await dp.connect();
+      // match_retry ist nach connect 0 -> sofort Mismatch
+      await expectLater(
+        dp.dap.transfer([
+          DapTransferRequest.setMatchMask(0xFFFFFFFF),
+          DapTransferRequest.matchAp(0xC, 0x12345678),
+        ]),
+        throwsA(
+          isA<DapTransferException>().having(
+            (e) => e.isMismatch,
+            'isMismatch',
+            isTrue,
+          ),
+        ),
+      );
+    });
+  });
 }

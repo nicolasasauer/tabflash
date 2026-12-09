@@ -99,6 +99,9 @@ class DapTransferException implements Exception {
   bool get isFault => ack == DapAck.fault;
   bool get isWait => ack == DapAck.wait;
 
+  /// Ein Match-Read hat den Vergleichswert nicht erreicht.
+  bool get isMismatch => response & DapAck.mismatchBit != 0;
+
   @override
   String toString() =>
       'Transfer fehlgeschlagen ($request): ${DapAck.describe(response)}, '
@@ -106,8 +109,23 @@ class DapTransferException implements Exception {
 }
 
 /// Ein Einzeltransfer in einem `DAP_Transfer`-Kommando.
+///
+/// Neben normalen Reads/Writes kennt CMSIS-DAP (Reference, "DAP_Transfer",
+/// Request-Bits 4 und 5) zwei Sonderformen:
+/// - Match-Read: Der Adapter liest das Register wiederholt, bis
+///   `(Wert & Maske) == Vergleichswert` gilt (höchstens `match_retry` Mal aus
+///   `DAP_TransferConfigure`). Es kommen keine Daten zurück; scheitert der
+///   Vergleich, ist im Status das Mismatch-Bit gesetzt.
+/// - Match-Mask-Write: setzt nur die Maske im Adapter, kein Buszugriff.
 class DapTransferRequest {
-  const DapTransferRequest._(this.ap, this.read, this.addr, this.value);
+  const DapTransferRequest._(
+    this.ap,
+    this.read,
+    this.addr,
+    this.value, {
+    this.matchValue = false,
+    this.matchMask = false,
+  });
 
   factory DapTransferRequest.readDp(int addr) =>
       DapTransferRequest._(false, true, addr, null);
@@ -118,20 +136,64 @@ class DapTransferRequest {
   factory DapTransferRequest.writeAp(int addr, int value) =>
       DapTransferRequest._(true, false, addr, value);
 
+  /// AP-Register lesen, bis `(Wert & Maske) == [value]`.
+  factory DapTransferRequest.matchAp(int addr, int value) =>
+      DapTransferRequest._(true, true, addr, value, matchValue: true);
+
+  /// Vergleichsmaske für folgende Match-Reads setzen.
+  factory DapTransferRequest.setMatchMask(int mask) =>
+      DapTransferRequest._(false, false, 0, mask, matchMask: true);
+
   final bool ap;
   final bool read;
 
   /// Registeradresse (nur Bits 2..3 werden übertragen).
   final int addr;
-  final int? value;
 
-  /// Request-Byte: Bit0 APnDP, Bit1 RnW, Bit2..3 A[3:2].
-  int get requestByte => (ap ? 0x01 : 0) | (read ? 0x02 : 0) | (addr & 0x0C);
+  /// Schreibwert, Vergleichswert (Match-Read) oder Maske.
+  final int? value;
+  final bool matchValue;
+  final bool matchMask;
+
+  /// Request-Byte: Bit0 APnDP, Bit1 RnW, Bit2..3 A[3:2], Bit4 Match Value,
+  /// Bit5 Match Mask.
+  int get requestByte =>
+      (ap ? 0x01 : 0) |
+      (read ? 0x02 : 0) |
+      (addr & 0x0C) |
+      (matchValue ? 0x10 : 0) |
+      (matchMask ? 0x20 : 0);
+
+  /// Liefert die Antwort 4 Byte Daten? (Match-Reads nicht.)
+  bool get returnsData => read && !matchValue;
+
+  /// Bytes im Request: Request-Byte plus ggf. 32-Bit-Wert.
+  int get requestLength => value != null ? 5 : 1;
+
+  /// Bytes in der Antwort.
+  int get responseLength => returnsData ? 4 : 0;
+
+  void encodeTo(List<int> out) {
+    out.add(requestByte);
+    final v = value;
+    if (v != null) {
+      out.addAll([
+        v & 0xFF,
+        (v >> 8) & 0xFF,
+        (v >> 16) & 0xFF,
+        (v >> 24) & 0xFF,
+      ]);
+    }
+  }
 
   @override
-  String toString() =>
-      '${read ? 'R' : 'W'} ${ap ? 'AP' : 'DP'}[0x${addr.toRadixString(16)}]'
-      '${value != null ? ' = 0x${value!.toRadixString(16).padLeft(8, '0')}' : ''}';
+  String toString() {
+    String h(int v) => '0x${v.toRadixString(16).padLeft(8, '0')}';
+    if (matchMask) return 'Match-Maske ${h(value!)}';
+    final reg = '${ap ? 'AP' : 'DP'}[0x${addr.toRadixString(16)}]';
+    if (matchValue) return 'Match $reg == ${h(value!)}';
+    return '${read ? 'R' : 'W'} $reg${value != null ? ' = ${h(value!)}' : ''}';
+  }
 }
 
 /// Ergebnis von [CmsisDap.readInfo].
@@ -396,8 +458,8 @@ class CmsisDap {
       var j = i;
       while (j < requests.length && j - i < 255) {
         final r = requests[j];
-        final addReq = 1 + (r.read ? 0 : 4);
-        final addResp = r.read ? 4 : 0;
+        final addReq = r.requestLength;
+        final addResp = r.responseLength;
         if (reqLen + addReq > packetSize || respLen + addResp > packetSize) {
           break;
         }
@@ -411,16 +473,7 @@ class CmsisDap {
       final chunk = requests.sublist(i, j);
       final req = <int>[DapCmd.transfer, 0, chunk.length];
       for (final r in chunk) {
-        req.add(r.requestByte);
-        if (!r.read) {
-          final v = r.value!;
-          req.addAll([
-            v & 0xFF,
-            (v >> 8) & 0xFF,
-            (v >> 16) & 0xFF,
-            (v >> 24) & 0xFF,
-          ]);
-        }
+        r.encodeTo(req);
       }
       final resp = await _cmd(req);
       if (resp.length < 3) {
@@ -431,7 +484,7 @@ class CmsisDap {
       // Bei Erfolg: alle Reads liegen vor. Bei Fehler: Reads bis "done".
       var off = 3;
       for (var k = 0; k < done && k < chunk.length; k++) {
-        if (chunk[k].read) {
+        if (chunk[k].returnsData) {
           if (resp.length < off + 4) {
             throw DapCommandException('DAP_Transfer: Lesedaten fehlen');
           }
@@ -538,12 +591,8 @@ class DapBatch {
     final req = <int>[DapCmd.transfer, 0, requests.length];
     var respLen = 3;
     for (final r in requests) {
-      req.add(r.requestByte);
-      if (r.read) {
-        respLen += 4;
-      } else {
-        req.addAll(_le32(r.value!));
-      }
+      r.encodeTo(req);
+      respLen += r.responseLength;
     }
     if (req.length > packetSize || respLen > packetSize) {
       throw DapCommandException('Transfer passt nicht in ein Paket');
@@ -562,7 +611,7 @@ class DapBatch {
         final reads = <int>[];
         var off = 3;
         for (final r in requests) {
-          if (r.read) {
+          if (r.returnsData) {
             reads.add(_rd32(resp, off));
             off += 4;
           }
