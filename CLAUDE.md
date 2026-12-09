@@ -27,7 +27,7 @@ Der vollständige Plan steht in `docs/PLAN.md`.
 | Debug-Bridge | SAMD11, CMSIS-DAP + CDC-Seriell | bestätigt (Zephyr-Doku) |
 | USB-IDs | VID 0x2886, PID 0x0062, CMSIS-DAP 2.0.0 (Bulk) | bestätigt am Board (M1) |
 | Flash-Startadresse | 0x08000000, Größe 0x180000 | bestätigt (gecko_sdk gsdk_4.4, `efr32mg24b220f1536im48.h`: FLASH_BASE/FLASH_SIZE) |
-| Flash-Seitengröße | 8 KB (0x2000) | bestätigt (ebd. FLASH_PAGE_SIZE; DEVINFO.MEMINFO am Board prüfen) |
+| Flash-Seitengröße | 8 KB (0x2000) | bestätigt (ebd. FLASH_PAGE_SIZE; DEVINFO.MEMINFO am Board: 8 KB) |
 | Flash-Controller | MSC_S 0x40030000 / MSC_NS 0x50030000 bestätigt (ebd.); Lock-Key, Register, Befehle | **prüfen vor M4** (`efr32mg24_msc.h`) |
 | DEVINFO | 0x0FE08000; INFO, PART, MEMINFO, MSIZE, PKGINFO, …, EUI64L 0x48, EUI64H 0x4C | bestätigt (ebd. DEVINFO_BASE, `efr32mg24_devinfo.h`, emlib `em_system.c`) |
 | SRAM | 0x20000000, 256 KB | bestätigt (ebd. SRAM_BASE/SRAM_SIZE) |
@@ -35,9 +35,11 @@ Der vollständige Plan steht in `docs/PLAN.md`.
 | USB-Interfaces | IF0 HID (CMSIS-DAP v1), IF1 Vendor Bulk (CMSIS-DAP v2, EP 0x03 out / 0x84 in), IF2 CDC-Control, IF3 CDC-Data (EP 0x07 out / 0x86 in) | bestätigt am Board |
 | DPIDR | 0x6BA02477 (DPv2, ARM) | bestätigt am Board (M2) |
 | APs | AP0 AHB3-AP (0x84770001), AP1 APB-AP (0x54770002), AP2/AP3 AHB3-AP | bestätigt am Board; Rolle von AP1–3 noch offen |
-| MEM-AP0 CSW | Reset 0x43800042 (HNONSEC=1, SDEVICEEN=1); gesetzt 0x03800052 = Secure-Zugriff | am Board: mit HNONSEC=1 faulten Flash und DEVINFO (TrustZone). Secure wie pyOCD/OpenOCD; Fix am Board prüfen |
+| MEM-AP0 CSW | Reset 0x43800042 (HNONSEC=1, SDEVICEEN=1); gesetzt 0x03800052 = Secure-Zugriff | am Board: mit HNONSEC=1 faulten Flash und DEVINFO (TrustZone). Secure wie pyOCD/OpenOCD; bestätigt am Board (M3) |
 | CPUID | 0x410FD214, Cortex-M33 r0p4 | bestätigt am Board (M2) |
-| USB-Latenz | 6,1 ms je Einzelkommando ohne Log (40–50 ms waren Log-Overhead) | gemessen am Board (M3); Batch/Pipelining noch messen |
+| USB-Latenz | 6,1 ms je Einzelkommando ohne Log (40–50 ms waren Log-Overhead) | gemessen am Board (M3) |
+| Batch/Pipelining | Tiefe 1: 0,44 ms/Kommando, 25,9 KB/s Lesen; Tiefe 2: 0,27 ms, 37,9 KB/s | gemessen am Board (M3); Tiefe 2 Standard-Empfehlung |
+| DEVINFO am Board | EFR32MG24B220F1536, Rev 22, 1536 KB Flash, 256 KB RAM, Seite 8 KB, PKGINFO 0xff304d01 | bestätigt am Board (M3), MEMINFO-Seitengröße passt |
 
 ARM-Standardwerte, die `dap_core` schon nutzt (Quelle jeweils im Code):
 DP-/MEM-AP-Register nach ARM IHI0031 (ADIv5.2), SWJ-Sequenzen nach ADIv5.2
@@ -72,7 +74,7 @@ test/support/simulated_dap.dart   SWD-Zielmodell für Unit-Tests
 | M0 Grundgerüst, Manifest, device_filter | bestanden am Tablet |
 | M1 USB öffnen, Interfaces loggen, DAP_Info | bestanden am Tablet |
 | M2 SWD-Connect, DPIDR, Power-up, MEM-AP, CPUID | bestanden am Tablet (Abgleich mit pyOCD optional) |
-| M3 Speicherzugriff, Halt, Reset, DEVINFO, Messung | 1. Test: Secure-Zugriff fehlte (FAULT), behoben; erneut prüfen |
+| M3 Speicherzugriff, Halt, Reset, DEVINFO, Messung | bestanden am Tablet (DEVINFO, Flash-Lesen, Halt/Resume, Reset ± Halt, Messung) |
 | M4 Flashen (HEX/BIN, MSC) | offen |
 | M5 UI, „Öffnen mit“, Log-Export | offen |
 | M6 Serielles Terminal (CDC) | offen |
