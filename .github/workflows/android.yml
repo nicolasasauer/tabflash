@@ -100,6 +100,8 @@ jobs:
           target: google_apis
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          # --no-dds: Der Debug-Dienst startet auf dem Emulator gelegentlich nicht
-          # ("Failed to start Dart Development Service"); der Test braucht ihn nicht.
-          script: flutter test integration_test -d emulator-5554 --no-dds --reporter expanded
+          # Der Dart Development Service startet auf dem Emulator gelegentlich
+          # nicht ("Failed to start Dart Development Service"). --no-dds geht
+          # nicht (das Test-Tool braucht DDS), daher genau eine Wiederholung:
+          # Ein echter Testfehler schlägt auch im zweiten Lauf fehl.
+          script: flutter test integration_test -d emulator-5554 --reporter expanded || (echo "Wiederholung nach Fehlschlag" && flutter test integration_test -d emulator-5554 --reporter expanded)
