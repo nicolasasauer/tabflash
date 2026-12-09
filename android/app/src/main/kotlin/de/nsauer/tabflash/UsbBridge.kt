@@ -139,6 +139,7 @@ class UsbBridge(
                 "bulkOut" -> bulkOut(call, result)
                 "bulkIn" -> bulkIn(call, result)
                 "exchange" -> exchange(call, result)
+                "exchangeBatch" -> exchangeBatch(call, result)
                 else -> result.notImplemented()
             }
         } catch (e: Exception) {
@@ -277,6 +278,48 @@ class UsbBridge(
             val n = conn.bulkTransfer(inp, buf, length, timeout)
             if (n < 0) throw RuntimeException("Keine Antwort auf Bulk-IN (Timeout)")
             buf.copyOf(n)
+        }
+    }
+
+    /**
+     * Mehrere OUT-Pakete senden und alle Antworten lesen, in einem Aufruf.
+     * Mit window > 1 sind bis zu window Pakete gleichzeitig unterwegs
+     * (CMSIS-DAP "Packet Count"). Die Reihenfolge der Antworten bleibt
+     * erhalten. Bei einem Fehler werden ausstehende Antworten verworfen,
+     * damit die nächste Anfrage nicht eine alte Antwort liest.
+     */
+    private fun exchangeBatch(call: MethodCall, result: MethodChannel.Result) {
+        val (conn, _) = requireConnection()
+        val out = endpoint(call.argument<Int>("out")!!)
+        val inp = endpoint(call.argument<Int>("in")!!)
+        val packets = call.argument<List<ByteArray>>("packets")!!
+        val length = call.argument<Int>("length")!!
+        val window = (call.argument<Int>("window") ?: 1).coerceAtLeast(1)
+        val timeout = call.argument<Int>("timeout") ?: 1000
+        runIo(result) {
+            val responses = ArrayList<ByteArray>(packets.size)
+            var sent = 0
+            val buf = ByteArray(length)
+            try {
+                while (responses.size < packets.size) {
+                    while (sent < packets.size && sent - responses.size < window) {
+                        val p = packets[sent]
+                        if (conn.bulkTransfer(out, p, p.size, timeout) < 0) {
+                            throw RuntimeException("Bulk-OUT fehlgeschlagen bei Paket $sent")
+                        }
+                        sent++
+                    }
+                    val n = conn.bulkTransfer(inp, buf, length, timeout)
+                    if (n < 0) {
+                        throw RuntimeException("Keine Antwort auf Paket ${responses.size} (Timeout)")
+                    }
+                    responses.add(buf.copyOf(n))
+                }
+            } catch (e: RuntimeException) {
+                repeat(sent - responses.size) { conn.bulkTransfer(inp, buf, length, 100) }
+                throw e
+            }
+            responses
         }
     }
 

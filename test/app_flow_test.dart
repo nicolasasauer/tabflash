@@ -164,4 +164,37 @@ void main() {
       contains('Kein SWD-Ziel'),
     );
   });
+
+  testWidgets('M3: Geräteinfo, Reset + Halt, Messung über die Oberfläche', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1600, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final sim = SimulatedDap();
+    final c = FlasherController(transportFactory: (_, _) => sim);
+    await c.init();
+    await tester.pumpWidget(TabFlashApp(controller: c));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('deviceInfo')));
+    await tester.pumpAndSettle();
+    expect(c.deviceInfo?['Chip'], 'EFR32MG24B220F1536');
+    expect(c.logText, contains('08000000  00 00 04 20 01 01 00 08'));
+
+    await tester.tap(find.byKey(const Key('resetHalt')));
+    await tester.pumpAndSettle();
+    expect(c.coreStatus?.halted, isTrue);
+    expect(sim.resetCount, 1);
+
+    await tester.tap(find.byKey(const Key('resume')));
+    await tester.pumpAndSettle();
+    expect(sim.coreHalted, isFalse);
+
+    await tester.tap(find.byKey(const Key('benchmark')));
+    await tester.pumpAndSettle();
+    expect(c.benchmark?.workingDepths, {1, 2});
+    expect(c.pipelineDepth, c.benchmark!.bestDepth);
+    expect(c.log.where((l) => l.isError), isEmpty, reason: c.logText);
+  });
 }

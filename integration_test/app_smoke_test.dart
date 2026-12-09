@@ -50,6 +50,24 @@ void main() {
         ),
       ),
     );
+    await expectLater(
+      bridge.exchangeBatch(
+        outEndpoint: 0x03,
+        inEndpoint: 0x84,
+        packets: [
+          Uint8List.fromList([0x00, 0xFF]),
+        ],
+        responseLength: 64,
+        window: 2,
+      ),
+      throwsA(
+        isA<PlatformException>().having(
+          (e) => e.message,
+          'message',
+          contains('Kein Gerät geöffnet'),
+        ),
+      ),
+    );
     // close ohne offenes Gerät ist erlaubt.
     await bridge.close();
   });

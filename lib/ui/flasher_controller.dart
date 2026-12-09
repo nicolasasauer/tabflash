@@ -3,9 +3,13 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import '../dap_core/benchmark.dart';
 import '../dap_core/cmsis_dap.dart';
+import '../dap_core/cortex_m.dart';
 import '../dap_core/dap_transport.dart';
+import '../dap_core/hexdump.dart';
 import '../dap_core/swd.dart';
+import '../targets/efr32mg24.dart';
 import '../usb/usb_bridge.dart';
 import '../usb/usb_dap_transport.dart';
 
@@ -29,7 +33,8 @@ class LogLine {
   }
 }
 
-/// Zustand und Abläufe von M0–M2: Gerät finden, DAP-Info, SWD-Verbindung.
+/// Zustand und Abläufe: Gerät finden, DAP-Info, SWD-Verbindung (M0–M2),
+/// Speicher, Halt/Reset und Geschwindigkeitsmessung (M3).
 class FlasherController extends ChangeNotifier {
   FlasherController({UsbBridge? bridge, TransportFactory? transportFactory})
     : bridge = bridge ?? UsbBridge(),
@@ -51,6 +56,16 @@ class FlasherController extends ChangeNotifier {
   Dpidr? dpidr;
   List<ApIdr> aps = [];
   CpuId? cpuId;
+
+  // M3
+  MemAp? memAp;
+  CortexM? core;
+  CoreStatus? coreStatus;
+  Map<String, String>? deviceInfo;
+  DapBenchmarkResult? benchmark;
+  final target = const Efr32Mg24();
+
+  bool get targetReady => core != null;
 
   ProbeState get state {
     if (cpuId != null || dpidr != null) return ProbeState.targetConnected;
@@ -107,6 +122,11 @@ class FlasherController extends ChangeNotifier {
     dpidr = null;
     aps = [];
     cpuId = null;
+    memAp = null;
+    core = null;
+    coreStatus = null;
+    deviceInfo = null;
+    benchmark = null;
   }
 
   Future<void> refresh() async {
@@ -213,8 +233,12 @@ class FlasherController extends ChangeNotifier {
     dpidr = await dp.connect();
     notifyListeners();
     final memAp = await dp.findMemAp();
-    aps = [memAp.idr];
+    aps = dp.aps;
     cpuId = await memAp.readCpuId();
+    this.memAp = memAp;
+    core = CortexM(memAp, log: _log);
+    coreStatus = await core!.status();
+    _log(coreStatus.toString());
     _log(cpuId.toString());
     if (cpuId!.isCortexM33) {
       _log(
@@ -246,9 +270,80 @@ class FlasherController extends ChangeNotifier {
 
   void setVerbose(bool v) {
     verboseDap = v;
-    if (dap != null) {
-      dap = CmsisDap(dap!.transport, log: v ? _log : null);
-    }
+    dap?.log = v ? _log : null;
     notifyListeners();
   }
+
+  int get pipelineDepth => dap?.transport.pipelineDepth ?? 1;
+
+  // --- M3 --------------------------------------------------------------------
+
+  Future<void> _ensureTarget() async {
+    if (core != null) return;
+    if (dap == null) await _connectProbe();
+    final dp = DebugPort(dap!, log: _log);
+    dpidr = await dp.connect();
+    final ap = await dp.findMemAp();
+    aps = dp.aps;
+    cpuId = await ap.readCpuId();
+    memAp = ap;
+    core = CortexM(ap, log: _log);
+  }
+
+  /// DEVINFO auslesen und die ersten 256 Byte Flash als Hexdump loggen.
+  Future<void> readDeviceInfo() => _run('Geräteinfo', () async {
+    await _ensureTarget();
+    deviceInfo = await target.readDeviceInfo(memAp!);
+    _log('DEVINFO (0x${Efr32Mg24.devinfoBase.toRadixString(16)}):');
+    deviceInfo!.forEach((k, v) => _log('  $k: $v'));
+    final sw = Stopwatch()..start();
+    final data = await memAp!.readBytes(target.flashBase, 256);
+    _log(
+      'Flash ab 0x${target.flashBase.toRadixString(16)} '
+      '(256 Byte in ${sw.elapsedMilliseconds} ms):',
+    );
+    for (final l in hexdump(data, baseAddress: target.flashBase)) {
+      _log(l);
+    }
+  });
+
+  Future<void> refreshCoreStatus() => _run('Kernstatus', () async {
+    await _ensureTarget();
+    coreStatus = await core!.status();
+    _log(coreStatus.toString());
+  });
+
+  Future<void> haltCore() => _run('Anhalten', () async {
+    await _ensureTarget();
+    coreStatus = await core!.halt();
+  });
+
+  Future<void> resumeCore() => _run('Weiterlaufen', () async {
+    await _ensureTarget();
+    coreStatus = await core!.resume();
+  });
+
+  Future<void> resetCore({bool halt = false}) => _run('Reset', () async {
+    await _ensureTarget();
+    coreStatus = await core!.reset(halt: halt);
+  });
+
+  /// Misst Kommando-Latenz und Lesedurchsatz und übernimmt die beste
+  /// fehlerfreie Pipeline-Tiefe.
+  Future<void> runBenchmark() => _run('Messung', () async {
+    await _ensureTarget();
+    _log('Geschwindigkeit messen …');
+    final r = await runDapBenchmark(
+      dap!,
+      memAp!,
+      packetCount: probeInfo?.packetCount ?? 1,
+      readAddr: target.flashBase,
+    );
+    benchmark = r;
+    for (final l in r.lines) {
+      _log(l);
+    }
+    dap!.transport.pipelineDepth = r.bestDepth;
+    _log('Pipeline-Tiefe jetzt ${r.bestDepth}');
+  });
 }

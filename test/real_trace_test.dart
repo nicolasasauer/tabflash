@@ -12,7 +12,7 @@ import 'package:tabflash/dap_core/swd.dart';
 /// Damit prüft die CI gegen das echte Board statt nur gegen das eigene
 /// Modell. Neue Mitschnitte: In der App „DAP-Rohdaten loggen“ einschalten,
 /// Log kopieren, die Zeilen mit `>` und `<` in `test/fixtures/` ablegen.
-class ReplayDap implements DapTransport {
+class ReplayDap extends DapTransport {
   ReplayDap(this.steps);
 
   factory ReplayDap.fromLog(String path) {

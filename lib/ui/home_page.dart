@@ -177,6 +177,67 @@ class _StatusPanel extends StatelessWidget {
           }),
         ],
         const SizedBox(height: 20),
+        Text('Kern und Speicher (M3)', style: theme.textTheme.titleSmall),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            OutlinedButton.icon(
+              key: const Key('deviceInfo'),
+              onPressed: c.busy || device == null ? null : c.readDeviceInfo,
+              icon: const Icon(Icons.info_outline),
+              label: const Text('Geräteinfo + Hexdump'),
+            ),
+            OutlinedButton.icon(
+              key: const Key('halt'),
+              onPressed: c.busy || device == null ? null : c.haltCore,
+              icon: const Icon(Icons.pause),
+              label: const Text('Anhalten'),
+            ),
+            OutlinedButton.icon(
+              key: const Key('resume'),
+              onPressed: c.busy || device == null ? null : c.resumeCore,
+              icon: const Icon(Icons.play_arrow),
+              label: const Text('Weiter'),
+            ),
+            OutlinedButton.icon(
+              key: const Key('reset'),
+              onPressed: c.busy || device == null ? null : () => c.resetCore(),
+              icon: const Icon(Icons.restart_alt),
+              label: const Text('Reset'),
+            ),
+            OutlinedButton.icon(
+              key: const Key('resetHalt'),
+              onPressed: c.busy || device == null
+                  ? null
+                  : () => c.resetCore(halt: true),
+              icon: const Icon(Icons.stop_circle_outlined),
+              label: const Text('Reset + Halt'),
+            ),
+            OutlinedButton.icon(
+              key: const Key('benchmark'),
+              onPressed: c.busy || device == null ? null : c.runBenchmark,
+              icon: const Icon(Icons.speed),
+              label: const Text('Geschwindigkeit messen'),
+            ),
+          ],
+        ),
+        if (c.coreStatus != null || c.deviceInfo != null || c.benchmark != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: _KeyValues({
+              if (c.coreStatus != null) 'Kern': c.coreStatus!.label,
+              ...?c.deviceInfo,
+              if (c.benchmark?.singleMs != null)
+                'Latenz': '${c.benchmark!.singleMs!.toStringAsFixed(1)} ms',
+              for (final e
+                  in c.benchmark?.readKBps.entries ?? <MapEntry<int, double>>[])
+                'Lesen (Tiefe ${e.key})': '${e.value.toStringAsFixed(1)} KB/s',
+              if (c.benchmark != null) 'Pipeline-Tiefe': '${c.pipelineDepth}',
+            }),
+          ),
+        const SizedBox(height: 20),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('DAP-Rohdaten loggen'),

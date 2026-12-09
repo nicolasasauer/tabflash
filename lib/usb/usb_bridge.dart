@@ -235,4 +235,25 @@ class UsbBridge {
         'timeout': timeoutMs,
       }) ??
       Uint8List(0);
+
+  /// Mehrere Pakete senden und alle Antworten lesen, mit bis zu [window]
+  /// Paketen gleichzeitig unterwegs.
+  Future<List<Uint8List>> exchangeBatch({
+    required int outEndpoint,
+    required int inEndpoint,
+    required List<Uint8List> packets,
+    required int responseLength,
+    int window = 1,
+    int timeoutMs = 1000,
+  }) async {
+    final list = await _methods.invokeListMethod<Uint8List>('exchangeBatch', {
+      'out': outEndpoint,
+      'in': inEndpoint,
+      'packets': packets,
+      'length': responseLength,
+      'window': window,
+      'timeout': timeoutMs,
+    });
+    return list ?? const [];
+  }
 }

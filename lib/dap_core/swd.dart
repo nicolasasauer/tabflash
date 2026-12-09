@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'cmsis_dap.dart';
 
 /// Register und Sequenzen des ARM Debug Interface (ADIv5/ADIv5.2).
@@ -173,6 +175,9 @@ class DebugPort {
   int? _select;
   Dpidr? dpidr;
 
+  /// Ergebnis des letzten [scanAps].
+  List<ApIdr> aps = [];
+
   /// Kompletter Verbindungsaufbau bis einschließlich Power-up.
   ///
   /// Ablauf (wie pyOCD/OpenOCD): `DAP_Connect(SWD)`, Takt, Transfer-Config,
@@ -191,7 +196,17 @@ class DebugPort {
       matchRetry: 0,
     );
     await dap.swdConfigure();
+    return _establish();
+  }
 
+  /// Baut die SWD-Verbindung neu auf, ohne den Adapter neu zu konfigurieren,
+  /// z. B. nach einem System-Reset, der die Debug-Logik mit zurücksetzt.
+  Future<Dpidr> reconnect() async {
+    log?.call('SWD-Verbindung neu aufbauen');
+    return _establish();
+  }
+
+  Future<Dpidr> _establish() async {
     Dpidr? id;
     Object? lastError;
     for (final (name, seq) in [
@@ -313,6 +328,7 @@ class DebugPort {
         await clearErrors();
       }
     }
+    aps = found;
     return found;
   }
 
@@ -353,6 +369,14 @@ class MemAp {
     );
   }
 
+  /// TAR-Auto-Increment ist nur innerhalb eines 1-KB-Blocks garantiert
+  /// (ARM IHI0031, MEM-AP "Automatic address increment": mindestens die
+  /// unteren 10 Bit). Blockzugriffe setzen TAR deshalb pro 1-KB-Block neu.
+  static const autoIncrementBoundary = 0x400;
+
+  /// Größe eines Batches für Blockzugriffe; danach meldet `onProgress`.
+  static const chunkBytes = 4096;
+
   Future<int> read32(int addr) async {
     await dp.writeAp(apsel, MemApReg.tar, addr);
     return dp.readAp(apsel, MemApReg.drw);
@@ -365,4 +389,117 @@ class MemAp {
   }
 
   Future<CpuId> readCpuId() async => CpuId(await read32(CpuId.address));
+
+  /// Liest [words] 32-Bit-Wörter ab [addr] (4-Byte-ausgerichtet) per
+  /// `DAP_TransferBlock`.
+  Future<List<int>> readBlock(
+    int addr,
+    int words, {
+    void Function(int doneBytes)? onProgress,
+  }) async {
+    _checkAligned(addr);
+    final out = <int>[];
+    var a = addr;
+    var left = words;
+    while (left > 0) {
+      final chunkWords = left < chunkBytes ~/ 4 ? left : chunkBytes ~/ 4;
+      await dp._setSelect(apsel: apsel, apBank: 0);
+      final b = DapBatch(dp.dap.packetSize);
+      final parts = <List<int>>[];
+      var ca = a;
+      var cl = chunkWords;
+      while (cl > 0) {
+        final n = _wordsToBoundary(ca, cl);
+        b.transfer([DapTransferRequest.writeAp(MemApReg.tar, ca)]);
+        final idx = parts.length;
+        parts.add(const []);
+        b.blockRead(
+          ap: true,
+          addr: MemApReg.drw,
+          count: n,
+          onData: (d) => parts[idx] = d,
+        );
+        ca += n * 4;
+        cl -= n;
+      }
+      await dp.dap.run(b);
+      for (final p in parts) {
+        out.addAll(p);
+      }
+      a += chunkWords * 4;
+      left -= chunkWords;
+      onProgress?.call(out.length * 4);
+    }
+    return out;
+  }
+
+  /// Schreibt [values] als 32-Bit-Wörter ab [addr] per `DAP_TransferBlock`.
+  /// Ein abschließendes RDBUFF-Lesen stellt sicher, dass der letzte
+  /// (gepostete) Schreibzugriff fertig ist.
+  Future<void> writeBlock(
+    int addr,
+    List<int> values, {
+    void Function(int doneBytes)? onProgress,
+  }) async {
+    _checkAligned(addr);
+    var a = addr;
+    var i = 0;
+    while (i < values.length) {
+      final rest = values.length - i;
+      final chunkWords = rest < chunkBytes ~/ 4 ? rest : chunkBytes ~/ 4;
+      await dp._setSelect(apsel: apsel, apBank: 0);
+      final b = DapBatch(dp.dap.packetSize);
+      var ca = a;
+      var ci = i;
+      final end = i + chunkWords;
+      while (ci < end) {
+        final n = _wordsToBoundary(ca, end - ci);
+        b.transfer([DapTransferRequest.writeAp(MemApReg.tar, ca)]);
+        b.blockWrite(
+          ap: true,
+          addr: MemApReg.drw,
+          values: values.sublist(ci, ci + n),
+        );
+        ca += n * 4;
+        ci += n;
+      }
+      b.transfer([DapTransferRequest.readDp(DpReg.rdbuff)]);
+      await dp.dap.run(b);
+      a += chunkWords * 4;
+      i = end;
+      onProgress?.call(i * 4);
+    }
+  }
+
+  /// Liest [length] Bytes ab [addr] (beides 4-Byte-ausgerichtet).
+  Future<Uint8List> readBytes(
+    int addr,
+    int length, {
+    void Function(int doneBytes)? onProgress,
+  }) async {
+    if (length % 4 != 0) {
+      throw ArgumentError('Länge muss ein Vielfaches von 4 sein');
+    }
+    final words = await readBlock(addr, length ~/ 4, onProgress: onProgress);
+    final bytes = Uint8List(length);
+    final view = ByteData.sublistView(bytes);
+    for (var i = 0; i < words.length; i++) {
+      view.setUint32(i * 4, words[i], Endian.little);
+    }
+    return bytes;
+  }
+
+  static int _wordsToBoundary(int addr, int maxWords) {
+    final toBoundary =
+        (autoIncrementBoundary - (addr & (autoIncrementBoundary - 1))) ~/ 4;
+    return maxWords < toBoundary ? maxWords : toBoundary;
+  }
+
+  static void _checkAligned(int addr) {
+    if (addr & 3 != 0) {
+      throw ArgumentError(
+        'Adresse 0x${addr.toRadixString(16)} nicht ausgerichtet',
+      );
+    }
+  }
 }

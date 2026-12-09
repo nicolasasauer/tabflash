@@ -26,9 +26,11 @@ Der vollständige Plan steht in `docs/PLAN.md`.
 | Flash/RAM | 1536 KB intern, 256 KB RAM, 4 MB SPI-Flash extern | bestätigt (Seeed Wiki) |
 | Debug-Bridge | SAMD11, CMSIS-DAP + CDC-Seriell | bestätigt (Zephyr-Doku) |
 | USB-IDs | VID 0x2886, PID 0x0062, CMSIS-DAP 2.0.0 (Bulk) | bestätigt am Board (M1) |
-| Flash-Startadresse | 0x08000000 | **prüfen** |
-| Flash-Seitengröße | 8 KB | **prüfen** |
-| Flash-Controller | MSC (Series 2): Adresse, Lock-Key, Befehle | **prüfen** |
+| Flash-Startadresse | 0x08000000, Größe 0x180000 | bestätigt (gecko_sdk gsdk_4.4, `efr32mg24b220f1536im48.h`: FLASH_BASE/FLASH_SIZE) |
+| Flash-Seitengröße | 8 KB (0x2000) | bestätigt (ebd. FLASH_PAGE_SIZE; DEVINFO.MEMINFO am Board prüfen) |
+| Flash-Controller | MSC_S 0x40030000 / MSC_NS 0x50030000 bestätigt (ebd.); Lock-Key, Register, Befehle | **prüfen vor M4** (`efr32mg24_msc.h`) |
+| DEVINFO | 0x0FE08000; INFO, PART, MEMINFO, MSIZE, PKGINFO, …, EUI64L 0x48, EUI64H 0x4C | bestätigt (ebd. DEVINFO_BASE, `efr32mg24_devinfo.h`, emlib `em_system.c`) |
+| SRAM | 0x20000000, 256 KB | bestätigt (ebd. SRAM_BASE/SRAM_SIZE) |
 | Adapter-Firmware | free-dap (Alex Taradov), „Generic CMSIS-DAP Adapter“, DAP_Info 0x09 leer, Paketgröße 64, 2 Pakete gepuffert | bestätigt am Board |
 | USB-Interfaces | IF0 HID (CMSIS-DAP v1), IF1 Vendor Bulk (CMSIS-DAP v2, EP 0x03 out / 0x84 in), IF2 CDC-Control, IF3 CDC-Data (EP 0x07 out / 0x86 in) | bestätigt am Board |
 | DPIDR | 0x6BA02477 (DPv2, ARM) | bestätigt am Board (M2) |
@@ -39,16 +41,23 @@ Der vollständige Plan steht in `docs/PLAN.md`.
 
 ARM-Standardwerte, die `dap_core` schon nutzt (Quelle jeweils im Code):
 DP-/MEM-AP-Register nach ARM IHI0031 (ADIv5.2), SWJ-Sequenzen nach ADIv5.2
-und OpenOCD `swd.h`, CPUID 0xE000ED00 nach ARMv8-M ARM (DDI0553),
-CMSIS-DAP-Kommandos nach der CMSIS-DAP Reference.
+und OpenOCD `swd.h`, CPUID 0xE000ED00, DHCSR 0xE000EDF0, DEMCR 0xE000EDFC,
+AIRCR 0xE000ED0C nach ARMv8-M ARM (DDI0553), CMSIS-DAP-Kommandos nach der
+CMSIS-DAP Reference. TAR-Auto-Increment nur innerhalb 1 KB (IHI0031).
+
+Silicon-Labs-Header holen (für M4):
+`https://raw.githubusercontent.com/SiliconLabs/gecko_sdk/gsdk_4.4/platform/Device/SiliconLabs/EFR32MG24/Include/<datei>`
 
 ## Architektur
 
 ```
 lib/
   usb/        usb_bridge.dart (Platform Channel), usb_dap_transport.dart
-  dap_core/   dap_transport.dart, cmsis_dap.dart, swd.dart
-  targets/    (ab M3/M4) flash_target.dart, efr32mg24.dart
+  dap_core/   dap_transport.dart (inkl. exchangeBatch/Pipelining),
+              cmsis_dap.dart (Kommandos, DapBatch), swd.dart (DP, MEM-AP,
+              Blockzugriff), cortex_m.dart (Halt/Reset), benchmark.dart,
+              hexdump.dart
+  targets/    flash_target.dart, efr32mg24.dart (DEVINFO, Flash-Layout)
   formats/    (ab M4) intel_hex.dart, bin.dart
   ui/         flasher_controller.dart, home_page.dart
 android/app/src/main/kotlin/de/nsauer/tabflash/UsbBridge.kt
@@ -63,7 +72,7 @@ test/support/simulated_dap.dart   SWD-Zielmodell für Unit-Tests
 | M0 Grundgerüst, Manifest, device_filter | bestanden am Tablet |
 | M1 USB öffnen, Interfaces loggen, DAP_Info | bestanden am Tablet |
 | M2 SWD-Connect, DPIDR, Power-up, MEM-AP, CPUID | bestanden am Tablet (Abgleich mit pyOCD optional) |
-| M3 Speicherzugriff, Halt, Reset | offen |
+| M3 Speicherzugriff, Halt, Reset, DEVINFO, Messung | Code fertig, am Tablet prüfen |
 | M4 Flashen (HEX/BIN, MSC) | offen |
 | M5 UI, „Öffnen mit“, Log-Export | offen |
 | M6 Serielles Terminal (CDC) | offen |

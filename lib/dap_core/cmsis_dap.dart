@@ -192,7 +192,7 @@ class CmsisDap {
   final DapTransport transport;
 
   /// Optionaler Logger für Rohdaten (Hex).
-  final void Function(String line)? log;
+  void Function(String line)? log;
 
   int get packetSize => transport.packetSize;
 
@@ -462,39 +462,10 @@ class CmsisDap {
     required int addr,
     required int count,
   }) async {
-    final maxWords = (packetSize - 4) ~/ 4;
-    final out = <int>[];
-    var remaining = count;
-    while (remaining > 0) {
-      final n = remaining > maxWords ? maxWords : remaining;
-      final reqByte = (ap ? 1 : 0) | 0x02 | (addr & 0x0C);
-      final resp = await _cmd([
-        DapCmd.transferBlock,
-        0,
-        n & 0xFF,
-        n >> 8,
-        reqByte,
-      ]);
-      final done = resp[1] | (resp[2] << 8);
-      final status = resp[3];
-      for (var k = 0; k < done; k++) {
-        final o = 4 + k * 4;
-        out.add(
-          resp[o] |
-              (resp[o + 1] << 8) |
-              (resp[o + 2] << 16) |
-              (resp[o + 3] << 24),
-        );
-      }
-      if ((status & 0x07) != DapAck.ok || done != n) {
-        throw DapTransferException(
-          status,
-          count - remaining + done,
-          'Block-Read',
-        );
-      }
-      remaining -= n;
-    }
+    late List<int> out;
+    final b = DapBatch(packetSize)
+      ..blockRead(ap: ap, addr: addr, count: count, onData: (d) => out = d);
+    await run(b);
     return out;
   }
 
@@ -503,28 +474,185 @@ class CmsisDap {
     required bool ap,
     required int addr,
     required List<int> values,
-  }) async {
+  }) =>
+      run(DapBatch(packetSize)..blockWrite(ap: ap, addr: addr, values: values));
+
+  /// Führt alle Kommandos eines [DapBatch] aus und wertet die Antworten der
+  /// Reihe nach aus. Der erste Fehler wird geworfen.
+  ///
+  /// Nach einem Fehler laufen spätere Kommandos im Adapter noch durch; AP-
+  /// Zugriffe scheitern dann aber am gesetzten STICKYERR (ARM IHI0031,
+  /// "CTRL/STAT"), bis `clearErrors` aufgerufen wird.
+  Future<void> run(DapBatch batch) async {
+    if (batch.isEmpty) return;
+    for (final p in batch._packets) {
+      log?.call('> ${_hex(p)}');
+    }
+    final resps = await transport.exchangeBatch(batch._packets);
+    if (resps.length != batch._packets.length) {
+      throw DapCommandException(
+        'Batch: ${resps.length} Antworten auf ${batch._packets.length} Kommandos',
+      );
+    }
+    for (var i = 0; i < resps.length; i++) {
+      final req = batch._packets[i];
+      final resp = resps[i];
+      log?.call('< ${_hex(resp)}');
+      if (resp.isEmpty || resp[0] != req[0]) {
+        throw DapCommandException(
+          'Antwort passt nicht zu Kommando 0x${req[0].toRadixString(16)}: '
+          '${_hex(resp)}',
+        );
+      }
+      batch._decoders[i](resp);
+    }
+    batch._finish();
+  }
+}
+
+/// Eine Folge von Kommandos, die ohne Zwischenauswertung nacheinander laufen
+/// dürfen: Sie geht in einem Plattform-Aufruf an den Adapter und kann
+/// gepipelined werden.
+class DapBatch {
+  DapBatch(this.packetSize);
+
+  final int packetSize;
+  final List<Uint8List> _packets = [];
+  final List<void Function(Uint8List)> _decoders = [];
+  final List<void Function()> _finishers = [];
+
+  bool get isEmpty => _packets.isEmpty;
+  int get length => _packets.length;
+
+  void _finish() {
+    for (final f in _finishers) {
+      f();
+    }
+  }
+
+  /// Ein `DAP_Transfer`, der in ein Paket passen muss.
+  void transfer(
+    List<DapTransferRequest> requests, {
+    void Function(List<int>)? onReads,
+  }) {
+    final req = <int>[DapCmd.transfer, 0, requests.length];
+    var respLen = 3;
+    for (final r in requests) {
+      req.add(r.requestByte);
+      if (r.read) {
+        respLen += 4;
+      } else {
+        req.addAll(_le32(r.value!));
+      }
+    }
+    if (req.length > packetSize || respLen > packetSize) {
+      throw DapCommandException('Transfer passt nicht in ein Paket');
+    }
+    _packets.add(Uint8List.fromList(req));
+    _decoders.add((resp) {
+      final done = resp.length > 1 ? resp[1] : 0;
+      final status = resp.length > 2 ? resp[2] : 0;
+      if ((status & 0x07) != DapAck.ok ||
+          (status & (DapAck.protocolErrorBit | DapAck.mismatchBit)) != 0 ||
+          done != requests.length) {
+        final failed = done < requests.length ? requests[done] : requests.last;
+        throw DapTransferException(status, done, failed.toString());
+      }
+      if (onReads != null) {
+        final reads = <int>[];
+        var off = 3;
+        for (final r in requests) {
+          if (r.read) {
+            reads.add(_rd32(resp, off));
+            off += 4;
+          }
+        }
+        onReads(reads);
+      }
+    });
+  }
+
+  /// Liest [count] Wörter per `DAP_TransferBlock`, aufgeteilt auf Pakete.
+  void blockRead({
+    required bool ap,
+    required int addr,
+    required int count,
+    required void Function(List<int>) onData,
+  }) {
+    final maxWords = (packetSize - 4) ~/ 4;
+    final out = <int>[];
+    final reqByte = (ap ? 1 : 0) | 0x02 | (addr & 0x0C);
+    var remaining = count;
+    while (remaining > 0) {
+      final n = remaining > maxWords ? maxWords : remaining;
+      _packets.add(
+        Uint8List.fromList([
+          DapCmd.transferBlock,
+          0,
+          n & 0xFF,
+          n >> 8,
+          reqByte,
+        ]),
+      );
+      _decoders.add((resp) {
+        final done = resp[1] | (resp[2] << 8);
+        final status = resp[3];
+        if ((status & 0x07) != DapAck.ok || done != n) {
+          throw DapTransferException(status, out.length + done, 'Block-Read');
+        }
+        for (var k = 0; k < n; k++) {
+          out.add(_rd32(resp, 4 + k * 4));
+        }
+      });
+      remaining -= n;
+    }
+    _finishers.add(() => onData(out));
+  }
+
+  /// Schreibt [values] per `DAP_TransferBlock`, aufgeteilt auf Pakete.
+  void blockWrite({
+    required bool ap,
+    required int addr,
+    required List<int> values,
+  }) {
     final maxWords = (packetSize - 5) ~/ 4;
+    final reqByte = (ap ? 1 : 0) | (addr & 0x0C);
     var i = 0;
     while (i < values.length) {
       final n = values.length - i > maxWords ? maxWords : values.length - i;
-      final reqByte = (ap ? 1 : 0) | (addr & 0x0C);
       final req = <int>[DapCmd.transferBlock, 0, n & 0xFF, n >> 8, reqByte];
       for (final v in values.sublist(i, i + n)) {
-        req.addAll([
-          v & 0xFF,
-          (v >> 8) & 0xFF,
-          (v >> 16) & 0xFF,
-          (v >> 24) & 0xFF,
-        ]);
+        req.addAll(_le32(v));
       }
-      final resp = await _cmd(req);
-      final done = resp[1] | (resp[2] << 8);
-      final status = resp[3];
-      if ((status & 0x07) != DapAck.ok || done != n) {
-        throw DapTransferException(status, i + done, 'Block-Write');
-      }
+      final before = i;
+      _packets.add(Uint8List.fromList(req));
+      _decoders.add((resp) {
+        final done = resp[1] | (resp[2] << 8);
+        final status = resp[3];
+        if ((status & 0x07) != DapAck.ok || done != n) {
+          throw DapTransferException(status, before + done, 'Block-Write');
+        }
+      });
       i += n;
     }
   }
+
+  /// Beliebiges Kommando mit einfacher Statusprüfung (für Messungen).
+  void raw(List<int> command, {void Function(Uint8List)? onResponse}) {
+    if (command.length > packetSize) {
+      throw DapCommandException('Kommando größer als Paket');
+    }
+    _packets.add(Uint8List.fromList(command));
+    _decoders.add(onResponse ?? (_) {});
+  }
+
+  static List<int> _le32(int v) => [
+    v & 0xFF,
+    (v >> 8) & 0xFF,
+    (v >> 16) & 0xFF,
+    (v >> 24) & 0xFF,
+  ];
+
+  static int _rd32(List<int> b, int o) =>
+      b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24);
 }
